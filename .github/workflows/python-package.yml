@@ -12,12 +12,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.8", "3.9", "3.10"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v3
+      uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install dependencies
@@ -35,11 +35,11 @@ jobs:
       run: |
         pytest --showlocals -v pyformlang
     - name: Build coverage file
-      if: ${{ matrix.python-version == '3.8'}}
+      if: ${{ matrix.python-version == '3.12'}}
       run: |
         pytest pyformlang --junitxml=pytest.xml --cov=pyformlang | tee ./pytest-coverage.txt
     - name: Pytest coverage comment
-      if: ${{ matrix.python-version == '3.8'}}
+      if: ${{ matrix.python-version == '3.12'}}
       uses: MishaKav/pytest-coverage-comment@main
       id: coverageComment
       with:
@@ -47,7 +47,7 @@ jobs:
         junitxml-path: ./pytest.xml
         default-branch: master
     - name: Create coverage Badge
-      if: ${{ github.ref_name == 'master' && matrix.python-version == '3.8'}}
+      if: ${{ github.ref_name == 'master' && matrix.python-version == '3.12'}}
       uses: schneegans/dynamic-badges-action@v1.0.0
       with:
         auth: ${{ secrets.GIST_SECRET }}
