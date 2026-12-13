@@ -309,6 +309,22 @@ class TestPythonRegex:
         self._test_compare(r"[a-z]{1,3}", "dpo")
         self._test_compare(r"[a-z]{1,3}", "dpoz")
 
+    def test_repetition_zero_minimum(self):
+        self._test_compare(r"a{0,2}", "")
+        self._test_compare(r"a{0,2}", "aa")
+        self._test_compare(r"a{0,2}", "aaa")
+        self._test_compare(r"(ab){0,1}", "")
+        self._test_compare(r"(ab){0,1}", "ab")
+        self._test_compare(r"(ab){0,1}", "abab")
+        self._test_compare(r"\d{0,3}", "")
+        self._test_compare(r"\d{0,3}", "1234")
+        self._test_compare(r"a{0}", "")
+        self._test_compare(r"a{0}", "a")
+        self._test_compare(r"a{0,0}", "")
+        self._test_compare(r"a{0,0}", "a")
+        self._test_compare(r"xa{0}y", "xy")
+        self._test_compare(r"xa{0}y", "xay")
+
     def test_error_backslash(self):
         self._test_compare(r"[a\\\\\\]]", "\\]")
         self._test_compare(r"\"([d\"\\\\]|\\\\.)*\"", '"d\\"')
