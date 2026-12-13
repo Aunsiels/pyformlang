@@ -690,6 +690,21 @@ class TestEpsilonNFA:
         accepted_words = list(enfa.get_accepted_words(0))
         assert not accepted_words
 
+    def test_accepted_words_through_cycle(self):
+        """ State 1 leads to a final state only by closing a cycle """
+        enfa = EpsilonNFA()
+        enfa.add_transitions([(0, "a", 2), (2, "a", 1), (1, "b", 0)])
+        enfa.add_start_state(0)
+        enfa.add_final_state(0)
+        enfa.add_final_state(2)
+        assert enfa._get_states_leading_to_final() == {State(0), State(1),
+                                                       State(2)}
+        accepted_words = list(enfa.get_accepted_words(4))
+        assert [Symbol("a"), Symbol("a"), Symbol("b")] in accepted_words
+        assert [Symbol("a"), Symbol("a"), Symbol("b"), Symbol("a")] \
+            in accepted_words
+        assert len(accepted_words) == 4
+
 
 def get_digits_enfa():
     """ An epsilon NFA to recognize digits """
