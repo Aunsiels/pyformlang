@@ -39,7 +39,8 @@ jobs:
       run: |
         pytest pyformlang --junitxml=pytest.xml --cov=pyformlang | tee ./pytest-coverage.txt
     - name: Pytest coverage comment
-      if: ${{ matrix.python-version == '3.12'}}
+      # Pull requests from forks get a read-only token and cannot comment
+      if: ${{ matrix.python-version == '3.12' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
       uses: MishaKav/pytest-coverage-comment@main
       id: coverageComment
       with:
