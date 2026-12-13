@@ -348,21 +348,24 @@ class PythonRegex(regex.Regex):
             if rep is None:
                 res.append(regex_list[idx])
                 idx += 1
-            elif len(rep) == 2:
-                n_rep, end = rep
-                repeated = self._find_repeated_sequence(res)
-                for _ in range(n_rep - 1):
-                    res.extend(repeated)
-                idx = end + 1
-            elif len(rep) == 3:
+                continue
+            if len(rep) == 2:
+                min_rep, end = rep
+                max_rep = min_rep
+            else:
                 min_rep, max_rep, end = rep
-                repeated = self._find_repeated_sequence(res)
-                for _ in range(min_rep - 1):
-                    res.extend(repeated)
-                for _ in range(min_rep, max_rep):
-                    res.extend(repeated)
-                    res.append("?")
-                idx = end + 1
+            repeated = self._find_repeated_sequence(res)
+            # The sequence is already at the end of res. We remove it, so
+            # that it can also be repeated zero times.
+            del res[len(res) - len(repeated):]
+            for _ in range(min_rep):
+                res.extend(repeated)
+            for _ in range(min_rep, max_rep):
+                res.extend(repeated)
+                res.append("?")
+            if max_rep == 0:
+                res.append("$")
+            idx = end + 1
         return res
 
     def _preprocess_optional(self):
