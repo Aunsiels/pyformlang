@@ -378,7 +378,9 @@ class TestPythonRegex:
         self._test_compare_all(r"[\w+]", ["+", "a", "-"])
         self._test_compare_all(r"[\d(]", ["(", "1"])
         self._test_compare_all(r"[]a]", ["]", "a", "b"])
-        self._test_compare_all(r"[[a]", ["[", "a", "b"])
+        # Python warns that "[[" may become a nested set in the future.
+        with pytest.warns(FutureWarning):
+            self._test_compare_all(r"[[a]", ["[", "a", "b"])
 
     def test_negated_shortcuts(self):
         words = ["a", "D", "1", "-", " ", "_", "\t"]
@@ -414,7 +416,8 @@ class TestPythonRegex:
                       "(?=a)a", "(?!b)a", "(?<=a)b", "(?<!a)b", r"a\b",
                       r"\Ba", "(?i)a", "(?i:a)", "(?>a)", "a^b", "a$b",
                       r"a\Ab", "(^a)*"]:
-            with pytest.raises(MisformedRegexError):
+            # Before Python 3.11, re itself rejects possessive quantifiers
+            with pytest.raises((MisformedRegexError, re.error)):
                 PythonRegex(regex)
         with pytest.raises(MisformedRegexError):
             PythonRegex(re.compile("a", re.IGNORECASE))
