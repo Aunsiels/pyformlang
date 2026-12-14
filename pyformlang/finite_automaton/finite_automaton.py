@@ -416,10 +416,12 @@ class FiniteAutomaton:
         for final_state in self._final_states:
             fst.add_final_state(final_state.value)
         for s_from, symb_by, s_to in self._transition_function.get_edges():
+            # An epsilon transition writes nothing
+            output = [] if symb_by == Epsilon() else [symb_by.value]
             fst.add_transition(s_from.value,
                                symb_by.value,
                                s_to.value,
-                               [symb_by.value])
+                               output)
         return fst
 
     def is_acyclic(self) -> bool:
@@ -443,20 +445,32 @@ class FiniteAutomaton:
         True
 
         """
-        to_process = []
-        for state in self._start_state:
-            to_process.append((state, set()))
-        while to_process:
-            current, visited = to_process.pop()
-            if current in visited:
-                return False
-            visited.add(current)
-            for symbol in self._input_symbols:
-                for state in self(current, symbol):
-                    to_process.append((state, visited.copy()))
-            # Epsilon
-            for state in self(current, Epsilon()):
-                to_process.append((state, visited.copy()))
+        # Depth-first search for a transition going back to a state on the
+        # current path. Each state is explored once.
+        visited = set()
+        on_path = set()
+        for start_state in self._start_state:
+            if start_state in visited:
+                continue
+            visited.add(start_state)
+            on_path.add(start_state)
+            to_process = [(start_state,
+                           iter(self._get_next_states_from(start_state)))]
+            while to_process:
+                current, next_states = to_process[-1]
+                for next_state in next_states:
+                    if next_state in on_path:
+                        return False
+                    if next_state not in visited:
+                        visited.add(next_state)
+                        on_path.add(next_state)
+                        to_process.append(
+                            (next_state,
+                             iter(self._get_next_states_from(next_state))))
+                        break
+                else:
+                    on_path.remove(current)
+                    to_process.pop()
         return True
 
     def to_networkx(self) -> nx.MultiDiGraph:

@@ -136,6 +136,7 @@ class PDA:
             The state to add
         """
         state = self._pda_obj_creator.to_state(state)
+        self._states.add(state)
         self._final_states.add(state)
 
     @property
@@ -239,15 +240,16 @@ class PDA:
         input_symbol = self._pda_obj_creator.to_symbol(input_symbol)
         stack_from = self._pda_obj_creator.to_stack_symbol(stack_from)
         s_to = self._pda_obj_creator.to_state(s_to)
-        stack_to = [self._pda_obj_creator.to_stack_symbol(x) for x in stack_to]
+        # Pushing epsilon means pushing nothing
+        stack_to = [self._pda_obj_creator.to_stack_symbol(x)
+                    for x in stack_to if not _is_epsilon(x)]
         self._states.add(s_from)
         self._states.add(s_to)
         if input_symbol != Epsilon():
             self._input_symbols.add(input_symbol)
         self._stack_alphabet.add(stack_from)
         for stack_symbol in stack_to:
-            if stack_symbol != Epsilon():
-                self._stack_alphabet.add(stack_symbol)
+            self._stack_alphabet.add(stack_symbol)
         self._transition_function.add_transition(s_from,
                                                  input_symbol,
                                                  stack_from,
@@ -360,7 +362,7 @@ class PDA:
                                              state,
                                              transition):
         current_state_has_empty_new_stack = \
-            len(transition[OUTPUT][NEW_STACK]) == 0 and \
+            not _get_new_stack(transition) and \
             state != transition[OUTPUT][STATE]
         if not current_state_has_empty_new_stack:
             self._process_transition_and_state_to_cfg_safe(productions, state,
@@ -379,7 +381,7 @@ class PDA:
     def _get_all_bodies_from_state_and_transition(self, state, transition):
         return self._generate_all_rules(transition[OUTPUT][STATE],
                                         state,
-                                        transition[OUTPUT][NEW_STACK])
+                                        _get_new_stack(transition))
 
     def _generate_all_rules(self, s_from: State, s_to: State,
                             ss_by: List[StackSymbol]) \
@@ -660,6 +662,16 @@ class PDA:
 
         """
         write_dot(self.to_networkx(), filename)
+
+
+def _is_epsilon(stack_symbol):
+    return isinstance(stack_symbol, Epsilon) or \
+        (isinstance(stack_symbol, str) and stack_symbol == "epsilon")
+
+
+def _get_new_stack(transition):
+    return [x for x in transition[OUTPUT][NEW_STACK]
+            if not isinstance(x, Epsilon)]
 
 
 def _prepend_input_symbol_to_the_bodies(bodies, transition):

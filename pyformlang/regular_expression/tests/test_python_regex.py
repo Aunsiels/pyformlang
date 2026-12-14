@@ -3,6 +3,9 @@ Testing python regex parsing
 """
 import re
 
+import pytest
+
+from pyformlang.regular_expression import MisformedRegexError
 from pyformlang.regular_expression.python_regex import PythonRegex
 
 
@@ -346,3 +349,83 @@ class TestPythonRegex:
         self._test_compare(r".", "?")
         self._test_compare(r"a(a|b)?", "a")
         self._test_compare(r"a(a|b)\?", "ab?")
+
+    def _test_compare_all(self, regex, words):
+        for word in words:
+            self._test_compare(regex, word)
+
+    def test_empty_alternatives_and_groups(self):
+        words = ["", "a", "b", "ab", "aa"]
+        for regex in ["", "a|", "|a", "a||b", "(a|)b", "()", "a()", "(|)",
+                      "(()|a)*", "a(|b)"]:
+            self._test_compare_all(regex, words)
+
+    def test_negated_sets(self):
+        self._test_compare_all(r"[^a]", ["^", "\n", "a", "b"])
+        self._test_compare_all(r"[^.]", [".", "a"])
+        self._test_compare_all(r"[^$]", ["$", "a"])
+        self._test_compare_all(r"[^\t]", ["\t", "t"])
+        self._test_compare_all(r"[^\d]", ["1", "a"])
+        self._test_compare_all(r"[^\[]", ["[", "a"])
+        self._test_compare_all(r"[^-a]", ["-", "a", "_", "^"])
+        self._test_compare_all(r"[^]a]", ["]", "a", "b"])
+
+    def test_special_characters_in_sets(self):
+        self._test_compare_all(r"[.]", [".", "a", ""])
+        self._test_compare_all(r"[$]", ["$", ""])
+        self._test_compare_all(r"[$-.]", ["", "$", "-", "a"])
+        self._test_compare_all(r"[\d*]", ["*", "1", "a"])
+        self._test_compare_all(r"[\w+]", ["+", "a", "-"])
+        self._test_compare_all(r"[\d(]", ["(", "1"])
+        self._test_compare_all(r"[]a]", ["]", "a", "b"])
+        self._test_compare_all(r"[[a]", ["[", "a", "b"])
+
+    def test_negated_shortcuts(self):
+        words = ["a", "D", "1", "-", " ", "_", "\t"]
+        for regex in [r"\D", r"\W", r"\S", r"[\Da]", r"[^\D]", r"\W+"]:
+            self._test_compare_all(regex, words)
+
+    def test_open_repetitions(self):
+        words = ["", "a", "aa", "aaa", "a{2,}", "a{,2}", "a{,}"]
+        for regex in ["a{2,}", "a{,2}", "a{,}", "a{0,}", "(ab){1,}"]:
+            self._test_compare_all(regex, words + ["ab", "abab"])
+
+    def test_escape_sequences(self):
+        backslash = "\\"
+        self._test_compare_all(r"\x4a", ["J", "x4a"])
+        self._test_compare_all(r"\v", ["\v", "v"])
+        self._test_compare_all(r"\a", ["\a", "a"])
+        self._test_compare_all(r"\0", ["\0", "0"])
+        self._test_compare_all(r"\01", ["\x01", "01"])
+        self._test_compare_all(r"a\x0Ab", ["a\nb", "ab"])
+        self._test_compare_all(r"[\x41]", ["A", "x"])
+        self._test_compare_all(r"[\t-\r]", ["\n", "\v", "t"])
+        self._test_compare_all(r"\x41{2}", ["AA", "A11"])
+        self._test_compare_all(r"\x41+", ["AA", "A"])
+        self._test_compare_all(r"\x41?", ["", "A"])
+        self._test_compare_all(r"\ ", [" ", "\\"])
+        self._test_compare_all(r"\\d", ["\\d", "1"])
+        self._test_compare_all(r"\N{DIGIT ONE}", ["1"])
+        self._test_compare_all("[" + backslash + "u0041]", ["A"])
+        self._test_compare_all(r"\x08a", ["\x08a", "a"])
+
+    def test_unsupported_features(self):
+        for regex in [r"(a)\1", "(?P<x>a)(?P=x)", "a*+", "a++", "a{1,2}+",
+                      "(?=a)a", "(?!b)a", "(?<=a)b", "(?<!a)b", r"a\b",
+                      r"\Ba", "(?i)a", "(?i:a)", "(?>a)", "a^b", "a$b",
+                      r"a\Ab", "(^a)*"]:
+            with pytest.raises(MisformedRegexError):
+                PythonRegex(regex)
+        with pytest.raises(MisformedRegexError):
+            PythonRegex(re.compile("a", re.IGNORECASE))
+
+    def test_anchors_and_lazy_quantifiers(self):
+        words = ["", "a", "aa", "ab", "b", "abab"]
+        for regex in ["^a", r"\Aa", "a$", r"a\Z", "^a|b$", "(^a|b)a",
+                      "a*?", "a+?", "a??", "a{2}?", "(ab){1,2}?",
+                      "(?:ab)+", "(?P<x>a|b)b"]:
+            self._test_compare_all(regex, words)
+
+    def test_long_python_regex(self):
+        self._test_compare("a" * 80 + ".", "a" * 81)
+        self._test_compare("a{200}", "a" * 200)

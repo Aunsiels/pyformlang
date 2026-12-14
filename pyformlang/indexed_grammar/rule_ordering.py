@@ -39,7 +39,7 @@ class RuleOrdering:
         :class:`~pyformlang.indexed_grammar.ReducedRule`
             The reversed rules
         """
-        return self.rules[::1]
+        return self.rules[::-1]
 
     def _get_graph(self):
         """ Get the graph of the non-terminals in the rules. If there
@@ -53,8 +53,7 @@ class RuleOrdering:
                 if rule.right_terms[1] != rule.left_term:
                     di_graph.add_edge(rule.right_terms[1], rule.left_term)
             if rule.is_production():
-                f_rules = self.conso_rules.setdefault(
-                    rule.production, [])
+                f_rules = self.conso_rules.get(rule.production, [])
                 for f_rule in f_rules:
                     if f_rule.right != rule.left_term:
                         di_graph.add_edge(f_rule.right, rule.left_term)
@@ -106,7 +105,8 @@ class RuleOrdering:
         processed = set()
         res = {}
         res["S"] = 0
-        for symbol in arborescence["S"]:
+        # S may not appear in the graph, e.g. when it has only end rules
+        for symbol in arborescence.adj.get("S", {}):
             if symbol not in processed:
                 res[symbol] = 1
                 processed.add(symbol)

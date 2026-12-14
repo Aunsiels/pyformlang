@@ -1,6 +1,7 @@
 """ A context free grammar """
 import string
 from copy import deepcopy
+from collections.abc import Collection
 from typing import AbstractSet, Iterable, Tuple, Dict, Any, Union
 
 import networkx as nx
@@ -17,12 +18,10 @@ from .cyk_table import CYKTable, DerivationDoesNotExist
 from .epsilon import Epsilon
 from .pda_object_creator import PDAObjectCreator
 from .production import Production
-from .terminal import Terminal
+from .terminal import Terminal, EPSILON_SYMBOLS
 from .utils import to_variable, to_terminal
 from .utils_cfg import remove_nullable_production, get_productions_d
 from .variable import Variable
-
-EPSILON_SYMBOLS = ["epsilon", "$", "ε", "ϵ", "Є"]
 
 SUBS_SUFFIX = "#SUBS#"
 
@@ -73,8 +72,11 @@ class CFG:
         self._start_symbol = start_symbol
         if start_symbol is not None:
             self._variables.add(start_symbol)
+        if productions is not None and \
+                not isinstance(productions, Collection):
+            # e.g. a generator, which could be iterated only once
+            productions = list(productions)
         self._productions = productions or set()
-        self._productions = self._productions
         for production in self._productions:
             self.__initialize_production_in_cfg(production)
         self._normal_form = None
@@ -323,8 +325,15 @@ class CFG:
         """ Remove the terminals involved in a body of length more than 1 """
         term_to_var = {}
         new_productions = []
+        taken = set(self._variables)
         for terminal in self._terminals:
-            var = Variable(str(terminal.value) + "#CNF#")
+            name = str(terminal.value) + "#CNF#"
+            var = Variable(name)
+            idx = 0
+            while var in taken:
+                idx += 1
+                var = Variable(name + str(idx))
+            taken.add(var)
             term_to_var[terminal] = var
         # We want to add only the useful productions
         used = set()
@@ -407,7 +416,13 @@ class CFG:
         unit_pairs = self.get_unit_pairs()
         generating = self.get_generating_symbols()
         reachables = self.get_reachable_symbols()
+        # A unit production A -> A does not create a new unit pair
+        has_unit_production = any(
+            len(production.body) == 1 and
+            isinstance(production.body[0], Variable)
+            for production in self._productions)
         if (len(nullables) != 0 or len(unit_pairs) != len(self._variables) or
+                has_unit_production or
                 len(generating) !=
                 len(self._variables) + len(self._terminals) or
                 len(reachables) !=
@@ -493,7 +508,7 @@ class CFG:
         new_variables_d = {}
         new_vars = set()
         for variable in self._variables:
-            temp = Variable(variable.value + SUBS_SUFFIX + str(idx))
+            temp = Variable(str(variable.value) + SUBS_SUFFIX + str(idx))
             new_variables_d[variable] = temp
             new_vars.add(temp)
             idx += 1
@@ -503,7 +518,8 @@ class CFG:
         for ter, cfg in substitution.items():
             new_variables_d_local = {}
             for variable in cfg.variables:
-                temp = Variable(variable.value + SUBS_SUFFIX + str(idx))
+                temp = Variable(str(variable.value) + SUBS_SUFFIX +
+                                str(idx))
                 new_variables_d_local[variable] = temp
                 new_vars.add(temp)
                 idx += 1
@@ -518,7 +534,14 @@ class CFG:
                 productions.append(
                     Production(new_variables_d_local[production.head],
                                body))
-            final_replacement[ter] = new_variables_d_local[cfg.start_symbol]
+            if cfg.start_symbol is None:
+                # Empty language: a variable without productions
+                final_replacement[ter] = Variable(
+                    "#EMPTY#" + SUBS_SUFFIX + str(idx))
+                idx += 1
+            else:
+                final_replacement[ter] = \
+                    new_variables_d_local[cfg.start_symbol]
             terminals = terminals.union(cfg.terminals)
         for production in self._productions:
             body = []
@@ -531,7 +554,8 @@ class CFG:
                     body.append(cfgobj)
             productions.append(Production(new_variables_d[production.head],
                                           body))
-        return CFG(new_vars, None, new_variables_d[self._start_symbol],
+        return CFG(new_vars, None,
+                   new_variables_d.get(self._start_symbol),
                    set(productions))
 
     def union(self, other: "CFG") -> "CFG":
@@ -760,13 +784,19 @@ class CFG:
             The equivalent PDA when accepting on empty stack
         """
         state = pda.State("q")
-        pda_object_creator = PDAObjectCreator(self._terminals, self._variables)
+        start_symbol = self._start_symbol
+        variables = self._variables
+        if start_symbol is None:
+            # Empty language: a start stack symbol without transitions
+            _, start_symbol = self._get_next_free_variable(0, "#EMPTY#")
+            variables = variables | {start_symbol}
+        pda_object_creator = PDAObjectCreator(self._terminals, variables)
         input_symbols = {pda_object_creator.get_symbol_from(x)
                          for x in self._terminals}
         stack_alphabet = {pda_object_creator.get_stack_symbol_from(x)
-                          for x in self._terminals.union(self._variables)}
+                          for x in self._terminals.union(variables)}
         start_stack_symbol = pda_object_creator.get_stack_symbol_from(
-            self._start_symbol)
+            start_symbol)
         new_pda = pda.PDA(states={state},
                           input_symbols=input_symbols,
                           stack_alphabet=stack_alphabet,
@@ -818,7 +848,7 @@ class CFG:
         else:
             raise NotImplementedError
         if other.is_empty():
-            return CFG()
+            return CFG(start_symbol=Variable("Start"))
         generate_empty = self.contains([]) and other.accepts([])
         cfg = self.to_normal_form()
         states = list(other.states)
@@ -1081,9 +1111,12 @@ class CFG:
                     body_component = body_component[5:-1]
                 else:
                     type_component = ""
-                if type_component != "VAR" and (not body_component[0].isupper() or type_component == "TER" or body_component in EPSILON_SYMBOLS):
-                    if body_component in EPSILON_SYMBOLS:
-                        continue
+                if type_component == "" and \
+                        body_component in EPSILON_SYMBOLS:
+                    continue
+                if type_component != "VAR" and \
+                        (not body_component[0].isupper() or
+                         type_component == "TER"):
                     body_ter = Terminal(body_component)
                     terminals.add(body_ter)
                     body.append(body_ter)
@@ -1113,43 +1146,53 @@ class CFG:
         Based on https://cs.uwaterloo.ca/~s4bendav/files/CS360S21Lec10.pdf
         """
         if self.is_empty():
-            return CFG()
+            return CFG(start_symbol=Variable("S"))
         cfg = self
         if not self.is_normal_form():
             cfg = cfg.to_normal_form()
         cfg = cfg.remove_useless_symbols()
-        def to_zero(var: Variable):
-            return Variable((var.value, 0))
-        new_variables = list(cfg.variables) + [to_zero(var) for var in cfg.variables]
+        # For each variable X, a new variable generating the prefixes of X.
+        # Its name must not be already used (e.g. by an earlier prefix or
+        # suffix construction).
+        taken = set(cfg.variables)
+        to_zero = {}
+        for var in cfg.variables:
+            idx = 0
+            new_var = Variable((var.value, idx))
+            while new_var in taken:
+                idx += 1
+                new_var = Variable((var.value, idx))
+            taken.add(new_var)
+            to_zero[var] = new_var
         new_productions = list(cfg.productions)
         for p in cfg.productions:
             if len(p.body) == 1:
                 # the production is of the form X -> c
                 new_productions.append(Production(
-                    to_zero(p.head),
+                    to_zero[p.head],
                     p.body
                 ))
                 new_productions.append(Production(
-                    to_zero(p.head),
+                    to_zero[p.head],
                     [Epsilon()]
                 ))
             else:
                 # the production is of the form X -> Y Z
                 new_productions.append(Production(
-                    to_zero(p.head),
-                    [p.body[0], to_zero(p.body[1])]
+                    to_zero[p.head],
+                    [p.body[0], to_zero[p.body[1]]]
                 ))
                 new_productions.append(Production(
-                    to_zero(p.head),
-                    [to_zero(p.body[0])]
+                    to_zero[p.head],
+                    [to_zero[p.body[0]]]
                 ))
-        new_productions.append(Production(cfg.start_symbol, [Epsilon()]))
-        new_productions.append(Production(to_zero(cfg.start_symbol), [Epsilon()]))
+        new_productions.append(
+            Production(to_zero[cfg.start_symbol], [Epsilon()]))
         return CFG(
-            variables=set(new_variables),
-            terminals=set(cfg.terminals) | {Epsilon()},
+            variables=taken,
+            terminals=set(cfg.terminals),
             productions=new_productions,
-            start_symbol=to_zero(cfg.start_symbol),
+            start_symbol=to_zero[cfg.start_symbol],
         )
 
     def get_suffix_language(self):

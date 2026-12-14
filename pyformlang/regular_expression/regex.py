@@ -92,6 +92,8 @@ class Regex(RegexReader):
         self._counter = 0
         self._initialize_enfa()
         self._enfa = None
+        # Automaton used only by accepts, never shared with other objects
+        self._enfa_for_accepts = None
 
     def _initialize_enfa(self):
         self._enfa = finite_automaton.EpsilonNFA()
@@ -249,10 +251,16 @@ class Regex(RegexReader):
 
     def _process_to_enfa_son(self, s_from, s_to, index_son):
         # pylint: disable=protected-access
-        self.sons[index_son]._counter = self._counter
-        self.sons[index_son]._enfa = self._enfa
-        self.sons[index_son]._process_to_enfa(s_from, s_to)
-        self._counter = self.sons[index_son]._counter
+        son = self.sons[index_son]
+        # The son writes into our automaton, then gets its own one back
+        son_enfa = son._enfa
+        son._counter = self._counter
+        son._enfa = self._enfa
+        try:
+            son._process_to_enfa(s_from, s_to)
+        finally:
+            son._enfa = son_enfa
+        self._counter = son._counter
 
     def get_tree_str(self, depth: int = 0) -> str:
         """
@@ -305,19 +313,25 @@ class Regex(RegexReader):
         >>> my_cfg.contains(["c"])
         True
         """
-        productions, _ = self._get_production(starting_symbol)
-        cfg_res = cfg.CFG(start_symbol=cfg.utils.to_variable(starting_symbol),
+        start_symbol = cfg.utils.to_variable(starting_symbol)
+        productions, _ = self._get_production(start_symbol, start_symbol)
+        cfg_res = cfg.CFG(start_symbol=start_symbol,
                           productions=set(productions))
         return cfg_res
 
-    def _get_production(self, current_symbol, count=0):
+    def _get_production(self, current_symbol, start_symbol, count=0):
         next_symbols = []
         next_productions = []
         for son in self.sons:
             next_symbol = "A" + str(count)
             count += 1
+            if cfg.utils.to_variable(next_symbol) == start_symbol:
+                # Do not reuse the name of the start symbol
+                next_symbol = "A" + str(count)
+                count += 1
             # pylint: disable=protected-access
-            new_prods, count = son._get_production(next_symbol, count)
+            new_prods, count = son._get_production(next_symbol, start_symbol,
+                                                   count)
             next_symbols.append(next_symbol)
             next_productions += new_prods
         new_prods = self.head.get_cfg_rules(current_symbol, next_symbols)
@@ -543,6 +557,6 @@ class Regex(RegexReader):
         >>> regex.accepts(["abc"])
         True
         """
-        if self._enfa is None:
-            self._enfa = self.to_epsilon_nfa()
-        return self._enfa.accepts(word)
+        if self._enfa_for_accepts is None:
+            self._enfa_for_accepts = self.to_epsilon_nfa()
+        return self._enfa_for_accepts.accepts(word)

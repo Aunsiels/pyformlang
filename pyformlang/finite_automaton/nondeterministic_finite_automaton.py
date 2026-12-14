@@ -87,6 +87,8 @@ class NondeterministicFiniteAutomaton(EpsilonNFA):
         word = [to_symbol(x) for x in word]
         current_states = self._start_state
         for symbol in word:
+            if symbol == epsilon.Epsilon():
+                continue
             current_states = self._get_next_states_iterable(current_states,
                                                             symbol)
         return any(self.is_final_state(x) for x in current_states)
@@ -140,6 +142,7 @@ class NondeterministicFiniteAutomaton(EpsilonNFA):
                        s_from: Any,
                        symb_by: Any,
                        s_to: Any) -> int:
-        if symb_by == epsilon.Epsilon():
+        # The symbol may also be given as a string, such as "epsilon"
+        if to_symbol(symb_by) == epsilon.Epsilon():
             raise InvalidEpsilonTransition
         return super().add_transition(s_from, symb_by, s_to)

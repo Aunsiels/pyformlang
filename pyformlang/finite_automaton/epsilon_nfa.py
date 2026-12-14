@@ -2,7 +2,7 @@
 Nondeterministic Automaton with epsilon transitions
 """
 
-from typing import Set, Iterable, AbstractSet, Any
+from typing import Set, Iterable, AbstractSet, Any, Dict
 
 # pylint: disable=cyclic-import
 from pyformlang import finite_automaton
@@ -297,33 +297,37 @@ nfa, with no epsilon transition
             A dfa equivalent to the current nfa
         """
         dfa = finite_automaton.DeterministicFiniteAutomaton()
+        for symbol in self._input_symbols:
+            dfa.add_symbol(symbol)
         # Add Eclose
         if eclose:
             start_eclose = self.eclose_iterable(self._start_state)
         else:
             start_eclose = self._start_state
-        start_state = to_single_state(start_eclose)
-        dfa.add_start_state(start_state)
+        start_eclose = frozenset(start_eclose)
+        # Names of the subsets of states, kept unique even when two
+        # subsets have the same string representation
+        names = SubsetNames()
+        dfa.add_start_state(names.get(start_eclose))
         to_process = [start_eclose]
-        processed = {start_state}
+        processed = {start_eclose}
         while to_process:
             current = to_process.pop()
-            s_from = to_single_state(current)
+            s_from = names.get(current)
             for symb in self._input_symbols:
-                all_trans = [self._transition_function(x, symb)
-                             for x in current]
                 state = set()
-                for trans in all_trans:
-                    state = state.union(trans)
+                for current_state in current:
+                    state.update(self._transition_function(current_state,
+                                                           symb))
                 if not state:
                     continue
                 # Eclose added
                 if eclose:
                     state = self.eclose_iterable(state)
-                state_merged = to_single_state(state)
-                dfa.add_transition(s_from, symb, state_merged)
-                if state_merged not in processed:
-                    processed.add(state_merged)
+                state = frozenset(state)
+                dfa.add_transition(s_from, symb, names.get(state))
+                if state not in processed:
+                    processed.add(state)
                     to_process.append(state)
             for state in current:
                 if state in self._final_states:
@@ -379,6 +383,10 @@ nfa, with no epsilon transition
 
         """
         enfa = EpsilonNFA()
+        # pylint: disable=protected-access
+        enfa._states.update(self._states)
+        for symbol in self._input_symbols:
+            enfa.add_symbol(symbol)
         for start in self._start_state:
             enfa.add_start_state(start)
         for final in self._final_states:
@@ -418,14 +426,14 @@ nfa, with no epsilon transition
 
         """
         from pyformlang.regular_expression import Regex
-        enfas = [self.copy() for _ in self._final_states]
-        final_states = list(self._final_states)
-        for i in range(len(self._final_states)):
-            for j in range(len(self._final_states)):
-                if i != j:
-                    enfas[j].remove_final_state(final_states[i])
+        enfa_base = self._get_copy_for_regex()
+        final_states = list(enfa_base.final_states)
         regex_l = []
-        for enfa in enfas:
+        for final_state in final_states:
+            enfa = enfa_base.copy()
+            for other_final_state in final_states:
+                if other_final_state != final_state:
+                    enfa.remove_final_state(other_final_state)
             # pylint: disable=protected-access
             enfa._remove_all_basic_states()
             # pylint: disable=protected-access
@@ -434,6 +442,31 @@ nfa, with no epsilon transition
                 regex_l.append(regex_sub)
         res = "+".join(regex_l)
         return Regex(res)
+
+    def _get_copy_for_regex(self) -> "EpsilonNFA":
+        """ Copies the automaton with a single start state, and with the
+        symbols written as in a regex """
+        # pylint: disable=import-outside-toplevel
+        from pyformlang.regular_expression.regex_objects import \
+            escape_symbol
+        enfa = EpsilonNFA()
+        for s_from, symb_by, s_to in self._transition_function.get_edges():
+            if symb_by != Epsilon():
+                symb_by = Symbol(escape_symbol(str(symb_by.value)))
+            enfa.add_transition(s_from, symb_by, s_to)
+        for final_state in self._final_states:
+            enfa.add_final_state(final_state)
+        if len(self._start_state) > 1:
+            # A single start state, which leads to the previous ones
+            start_state = get_new_state("Start", self._states)
+            for previous_start_state in self._start_state:
+                enfa.add_transition(start_state, Epsilon(),
+                                    previous_start_state)
+            enfa.add_start_state(start_state)
+        else:
+            for start_state in self._start_state:
+                enfa.add_start_state(start_state)
+        return enfa
 
     def _get_regex_simple(self) -> str:
         """ Get the regex of an automaton when it only composed of a start and
@@ -539,6 +572,9 @@ nfa, with no epsilon transition
         enfa = type(self)()
         for state in dfa.start_states:
             enfa.add_start_state(state)
+        if not dfa.start_states:
+            # The language is empty, so its complement contains all words
+            enfa.add_start_state(trash)
         for state in dfa.states:
             if not dfa.is_final_state(state):
                 enfa.add_final_state(state)
@@ -601,21 +637,22 @@ nfa, with no epsilon transition
         symbols = list(self.symbols.intersection(other.symbols))
         to_process = []
         processed = set()
+        names = PairNames()
         for st0 in self.eclose_iterable(self.start_states):
             for st1 in other.eclose_iterable(other.start_states):
-                enfa.add_start_state(combine_state_pair(st0, st1))
+                enfa.add_start_state(names.get((st0, st1)))
                 to_process.append((st0, st1))
                 processed.add((st0, st1))
         for st0 in self.final_states:
             for st1 in other.final_states:
-                enfa.add_final_state(combine_state_pair(st0, st1))
+                enfa.add_final_state(names.get((st0, st1)))
         while to_process:
             st0, st1 = to_process.pop()
-            current_state = combine_state_pair(st0, st1)
+            current_state = names.get((st0, st1))
             for symb in symbols:
                 for new_s0 in self.eclose_iterable(self(st0, symb)):
                     for new_s1 in other.eclose_iterable(other(st1, symb)):
-                        state = combine_state_pair(new_s0, new_s1)
+                        state = names.get((new_s0, new_s1))
                         enfa.add_transition(current_state, symb, state)
                         if (new_s0, new_s1) not in processed:
                             processed.add((new_s0, new_s1))
@@ -969,6 +1006,148 @@ nfa, with no epsilon transition
             enfa.add_transition(new_start, Epsilon(), state)
         return enfa
 
+    def union(self, other: "EpsilonNFA") -> "EpsilonNFA":
+        """ Makes the union of two automata
+
+        Parameters
+        ----------
+        other : :class:`~pyformlang.finite_automaton.EpsilonNFA`
+            The other automaton
+
+        Returns
+        ----------
+        enfa : :class:`~pyformlang.finite_automaton.EpsilonNFA`
+            The union of the two automata
+
+        Examples
+        --------
+
+        >>> enfa0 = EpsilonNFA()
+        >>> enfa0.add_transition(0, "a", 1)
+        >>> enfa0.add_start_state(0)
+        >>> enfa0.add_final_state(1)
+        >>> enfa1 = EpsilonNFA()
+        >>> enfa1.add_transition(0, "b", 1)
+        >>> enfa1.add_start_state(0)
+        >>> enfa1.add_final_state(1)
+        >>> enfa = enfa0.union(enfa1)
+        >>> enfa.accepts(["a"]), enfa.accepts(["b"]), enfa.accepts(["a", "b"])
+        (True, True, False)
+
+        """
+        enfa = EpsilonNFA()
+        start_state = State(0)
+        enfa.add_start_state(start_state)
+        for automaton in (self, other):
+            # pylint: disable=protected-access
+            renaming = enfa._add_renamed_copy(automaton)
+            for state in automaton.start_states:
+                enfa.add_transition(start_state, Epsilon(), renaming[state])
+            for state in automaton.final_states:
+                enfa.add_final_state(renaming[state])
+        return enfa
+
+    def concatenate(self, other: "EpsilonNFA") -> "EpsilonNFA":
+        """ Makes the concatenation of two automata
+
+        Parameters
+        ----------
+        other : :class:`~pyformlang.finite_automaton.EpsilonNFA`
+            The other automaton
+
+        Returns
+        ----------
+        enfa : :class:`~pyformlang.finite_automaton.EpsilonNFA`
+            The concatenation of the two automata
+
+        Examples
+        --------
+
+        >>> enfa0 = EpsilonNFA()
+        >>> enfa0.add_transition(0, "a", 1)
+        >>> enfa0.add_start_state(0)
+        >>> enfa0.add_final_state(1)
+        >>> enfa1 = EpsilonNFA()
+        >>> enfa1.add_transition(0, "b", 1)
+        >>> enfa1.add_start_state(0)
+        >>> enfa1.add_final_state(1)
+        >>> enfa = enfa0.concatenate(enfa1)
+        >>> enfa.accepts(["a", "b"]), enfa.accepts(["a"])
+        (True, False)
+
+        """
+        enfa = EpsilonNFA()
+        # pylint: disable=protected-access
+        renaming0 = enfa._add_renamed_copy(self)
+        renaming1 = enfa._add_renamed_copy(other)
+        for state in self.start_states:
+            enfa.add_start_state(renaming0[state])
+        for final_state in self.final_states:
+            for start_state in other.start_states:
+                enfa.add_transition(renaming0[final_state], Epsilon(),
+                                    renaming1[start_state])
+        for state in other.final_states:
+            enfa.add_final_state(renaming1[state])
+        return enfa
+
+    def kleene_star(self) -> "EpsilonNFA":
+        """ Makes the kleene star of the automaton
+
+        Returns
+        ----------
+        enfa : :class:`~pyformlang.finite_automaton.EpsilonNFA`
+            The kleene star of the automaton
+
+        Examples
+        --------
+
+        >>> enfa0 = EpsilonNFA()
+        >>> enfa0.add_transition(0, "a", 1)
+        >>> enfa0.add_start_state(0)
+        >>> enfa0.add_final_state(1)
+        >>> enfa = enfa0.kleene_star()
+        >>> enfa.accepts([]), enfa.accepts(["a", "a"]), enfa.accepts(["b"])
+        (True, True, False)
+
+        """
+        enfa = EpsilonNFA()
+        start_state = State(0)
+        enfa.add_start_state(start_state)
+        enfa.add_final_state(start_state)
+        # pylint: disable=protected-access
+        renaming = enfa._add_renamed_copy(self)
+        for state in self.start_states:
+            enfa.add_transition(start_state, Epsilon(), renaming[state])
+        for state in self.final_states:
+            enfa.add_transition(renaming[state], Epsilon(), start_state)
+        return enfa
+
+    def _add_renamed_copy(self, automaton: FiniteAutomaton) \
+            -> Dict[State, State]:
+        """ Adds the states, symbols and transitions of another automaton,
+        with states numbered after the current ones. The start and final
+        states are not marked.
+
+        Returns
+        ----------
+        renaming : dict
+            The new state of each state of the other automaton
+        """
+        renaming = {}
+        states = set(automaton.states) | set(automaton.start_states) | \
+            set(automaton.final_states)
+        for s_from, _, s_to in automaton:
+            states.add(s_from)
+            states.add(s_to)
+        for state in states:
+            renaming[state] = State(len(self._states))
+            self._states.add(renaming[state])
+        for symbol in automaton.symbols:
+            self.add_symbol(symbol)
+        for s_from, symb_by, s_to in automaton:
+            self.add_transition(renaming[s_from], symb_by, renaming[s_to])
+        return renaming
+
 
 def get_temp(start_to_end: str, end_to_start: str, end_to_end: str) \
         -> (str, str):
@@ -1043,3 +1222,49 @@ def to_single_state(l_states: Iterable[State]) -> State:
 def combine_state_pair(state0, state1):
     """ Combine two states """
     return State(str(state0.value) + "; " + str(state1.value))
+
+
+def get_new_state(name: str, states: AbstractSet[State]) -> State:
+    """ Gives a state named after name, which is not in the given states """
+    state = State(name)
+    while state in states:
+        state = State(str(state.value) + "'")
+    return state
+
+
+class UniqueStateNames:
+    """ Gives a distinct state to each key (a set or a pair of states)
+
+    The state is named by the given naming function. When two different keys
+    get the same name, for example the sets {"0", "1"} and {"0;1"}, quotes
+    are appended to the later name, so that the two keys stay distinct.
+    """
+
+    def __init__(self, to_name):
+        self._to_name = to_name
+        self._states = {}
+        self._used = set()
+
+    def get(self, key) -> State:
+        """ Gives the state of a key """
+        if key not in self._states:
+            state = self._to_name(key)
+            while state in self._used:
+                state = State(str(state.value) + "'")
+            self._states[key] = state
+            self._used.add(state)
+        return self._states[key]
+
+
+class SubsetNames(UniqueStateNames):
+    """ Gives a distinct state to each set of states """
+
+    def __init__(self):
+        super().__init__(to_single_state)
+
+
+class PairNames(UniqueStateNames):
+    """ Gives a distinct state to each pair of states """
+
+    def __init__(self):
+        super().__init__(lambda pair: combine_state_pair(*pair))

@@ -219,3 +219,128 @@ class TestFST:
              ['Je', 'suis', 'tout', 'seul']]
         fst.write_as_dot("fst.dot")
         assert path.exists("fst.dot")
+
+    def test_kleene_star_no_shortcut(self):
+        """ The star must not jump from a start state to a final state """
+        fst = FST()
+        fst.add_start_state("q0")
+        fst.add_final_state("q1")
+        fst.add_transition("q0", "a", "q0", ["x"])
+        fst.add_transition("q0", "b", "q1", ["y"])
+        fst_star = fst.kleene_star()
+        assert not list(fst_star.translate(["a"]))
+        assert list(fst_star.translate([])) == [[]]
+        assert list(fst_star.translate(["a", "b", "b"])) == \
+            [["x", "y", "y"]]
+
+    def test_kleene_star_empty_word(self):
+        """ The star always contains the empty word """
+        fst = FST()
+        fst.add_start_state("q0")
+        assert list(fst.kleene_star().translate([])) == [[]]
+
+    def test_union_non_string_states(self):
+        """ Union with integer states having the same names """
+        fst0 = FST()
+        fst0.add_start_state(0)
+        fst0.add_final_state(1)
+        fst0.add_transition(0, "a", 1, ["x"])
+        fst1 = FST()
+        fst1.add_start_state(0)
+        fst1.add_final_state(1)
+        fst1.add_transition(0, "b", 1, ["y"])
+        fst_union = fst0.union(fst1)
+        assert list(fst_union.translate(["a"])) == [["x"]]
+        assert list(fst_union.translate(["b"])) == [["y"]]
+        fst_concatenate = fst0.concatenate(fst1)
+        assert list(fst_concatenate.translate(["a", "b"])) == [["x", "y"]]
+
+    def test_translate_max_length(self):
+        """ max_length is the maximum length of the outputs """
+        fst = FST()
+        fst.add_start_state("q0")
+        fst.add_final_state("q2")
+        fst.add_transition("q0", "a", "q1", ["x"])
+        fst.add_transition("q1", "epsilon", "q2", [])
+        assert list(fst.translate(["a"], max_length=1)) == [["x"]]
+        assert not list(fst.translate(["a"], max_length=0))
+
+    def test_translate_tuple_and_epsilon_outputs(self):
+        """ Outputs given as tuples or containing epsilon """
+        fst = FST()
+        fst.add_start_state("q0")
+        fst.add_final_state("q1")
+        fst.add_transition("q0", "a", "q1", ("x", "y"))
+        fst.add_transition("q0", "b", "q1", ["epsilon"])
+        assert list(fst.translate(["a"])) == [["x", "y"]]
+        assert list(fst.translate(["b"])) == [[]]
+
+    def test_translate_no_duplicate(self):
+        """ Each translation is given once """
+        fst = FST()
+        fst.add_start_state("q0")
+        fst.add_final_state("q1")
+        fst.add_final_state("q2")
+        fst.add_transition("q0", "a", "q1", ["x"])
+        fst.add_transition("q0", "a", "q2", ["x"])
+        assert list(fst.translate(["a"])) == [["x"]]
+
+    def test_intersection_start_variable(self):
+        """ The start variable of the indexed grammar is used """
+        rules = Rules([DuplicationRule("Z", "A", "B"),
+                       EndRule("A", "a"),
+                       EndRule("B", "b")])
+        indexed_grammar = IndexedGrammar(rules, start_variable="Z")
+        assert not _get_identity_fst(["a", "b"]).intersection(
+            indexed_grammar).is_empty()
+        assert _get_identity_fst(["a"]).intersection(
+            indexed_grammar).is_empty()
+
+    def test_intersection_non_string_stack_symbols(self):
+        """ Stack symbols which are not strings """
+        rules = Rules([ProductionRule("S", "A", 1),
+                       ConsumptionRule(1, "A", "B"),
+                       EndRule("B", "a")])
+        indexed_grammar = IndexedGrammar(rules)
+        assert not _get_identity_fst(["a"]).intersection(
+            indexed_grammar).is_empty()
+
+    def test_intersection_name_collision(self):
+        """ A non-terminal with the name of a terminal """
+        rules = Rules([DuplicationRule("S", "a", "B"),
+                       EndRule("B", "b"),
+                       EndRule("C", "a")])
+        indexed_grammar = IndexedGrammar(rules)
+        assert indexed_grammar.is_empty()
+        assert _get_identity_fst(["a", "b"]).intersection(
+            indexed_grammar).is_empty()
+
+    def test_intersection_several_output_symbols(self):
+        """ Transitions writing several symbols """
+        fst = FST()
+        fst.add_start_state("q0")
+        fst.add_final_state("q1")
+        fst.add_transition("q0", "a", "q1", ["x", "y"])
+        indexed_grammar = IndexedGrammar(Rules([EndRule("S", "a")]))
+        intersection = fst.intersection(indexed_grammar)
+        assert {"x", "y"} <= intersection.terminals
+        fst_xy = FST()
+        fst_xy.add_start_state(0)
+        fst_xy.add_final_state(2)
+        fst_xy.add_transition(0, "x", 1, ["u"])
+        fst_xy.add_transition(1, "y", 2, ["v"])
+        assert not fst_xy.intersection(intersection).is_empty()
+        fst_x = FST()
+        fst_x.add_start_state(0)
+        fst_x.add_final_state(1)
+        fst_x.add_transition(0, "x", 1, ["u"])
+        assert fst_x.intersection(intersection).is_empty()
+
+
+def _get_identity_fst(symbols):
+    fst = FST()
+    fst.add_start_state("q0")
+    fst.add_final_state("q0")
+    for symbol in symbols:
+        fst.add_transition("q0", symbol, "q0", [symbol])
+    return fst

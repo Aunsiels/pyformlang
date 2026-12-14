@@ -98,9 +98,10 @@ class ConsumptionRule(ReducedRule):
         return {self._f}
 
     def __repr__(self):
-        return self._left_term + " [ " + self._f + " ] -> " + self._right
+        return str(self._left_term) + " [ " + str(self._f) + " ] -> " + \
+            str(self._right)
 
     def __eq__(self, other):
         return other.is_consumption() and other.left_term == \
                self.left_term and other.right == self.right and \
-               other.f_parameter() == self.f_parameter
+               other.f_parameter == self.f_parameter

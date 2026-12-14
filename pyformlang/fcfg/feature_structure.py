@@ -46,13 +46,15 @@ class FeatureStructure:
             already_copied = {}
         if self in already_copied:
             return already_copied[self]
-        new_fs = FeatureStructure(self.value)
+        new_fs = FeatureStructure(self._value)
+        # Registered before copying the content, as the structure can be
+        # cyclic
+        already_copied[self] = new_fs
         if self._pointer is not None:
             pointer_copy = self._pointer.copy(already_copied)
             new_fs.pointer = pointer_copy
         for feature, content in self._content.items():
             new_fs.content[feature] = content.copy(already_copied)
-        already_copied[self] = new_fs
         return new_fs
 
     @property
@@ -165,28 +167,50 @@ class FeatureStructure:
         Raises
         ----------
         FeatureStructuresNotCompatibleException
-            When the feature structure cannot be unified.
+            When the feature structure cannot be unified. In that case, \
+            both structures are left unchanged.
         """
+        # Modifications done, to undo them if the unification fails
+        trail = []
+        try:
+            self._unify(other, trail)
+        except FeatureStructuresNotCompatibleException:
+            for feature_structure, feature in reversed(trail):
+                if feature is None:
+                    feature_structure.pointer = None
+                else:
+                    del feature_structure.content[feature]
+            raise
+
+    def _unify(self, other, trail):
+        """ Unifies, writing the modifications in the trail """
         current_dereferenced = self.get_dereferenced()
         other_dereferenced = other.get_dereferenced()
-        if current_dereferenced == other_dereferenced:
+        if current_dereferenced is other_dereferenced:
             return
-        if len(current_dereferenced.content) == 0 and len(other_dereferenced.content) == 0:
-            # We have a simple feature
-            if current_dereferenced.value == other_dereferenced.value:
-                current_dereferenced.pointer = other_dereferenced
-            elif current_dereferenced.value is None:
-                current_dereferenced.pointer = other_dereferenced
-            elif other_dereferenced.value is None:
-                other_dereferenced.pointer = current_dereferenced
+        current_is_simple = len(current_dereferenced.content) == 0
+        other_is_simple = len(other_dereferenced.content) == 0
+        if current_is_simple and other_is_simple:
+            _unify_simple_features(current_dereferenced, other_dereferenced,
+                                   trail)
+            return
+        if (current_is_simple and current_dereferenced.value is not None) \
+                or (other_is_simple and other_dereferenced.value is not None):
+            # A value cannot be unified with a complex structure
+            raise FeatureStructuresNotCompatibleException()
+        other_dereferenced.pointer = current_dereferenced
+        trail.append((other_dereferenced, None))
+        for feature, other_content in list(other_dereferenced.content.items()):
+            # The unification of a previous feature may have redirected the
+            # current structure (cyclic structures)
+            current_dereferenced = current_dereferenced.get_dereferenced()
+            if feature not in current_dereferenced.content:
+                current_dereferenced.content[feature] = other_content
+                trail.append((current_dereferenced, feature))
             else:
-                raise FeatureStructuresNotCompatibleException()
-        else:
-            other_dereferenced.pointer = current_dereferenced
-            for feature in other_dereferenced.content:
-                if feature not in current_dereferenced.content:
-                    current_dereferenced.content[feature] = FeatureStructure()
-                current_dereferenced.content[feature].unify(other_dereferenced.content[feature])
+                # pylint: disable=protected-access
+                current_dereferenced.content[feature]._unify(other_content,
+                                                             trail)
 
     def subsumes(self, other: "FeatureStructure"):
         """Check whether the current feature structure subsumes another one.
@@ -199,18 +223,11 @@ class FeatureStructure:
         Returns
         ----------
         subsumes : bool
-            Whether the current feature structure subsumes the one.
+            Whether the current feature structure subsumes the one, i.e. \
+            whether the other one contains all the information of the \
+            current one: features, values and shared substructures.
         """
-        current_dereferenced = self.get_dereferenced()
-        other_dereferenced = other.get_dereferenced()
-        if current_dereferenced.value != other_dereferenced.value:
-            return False
-        for feature in current_dereferenced.content:
-            if feature not in other_dereferenced.content:
-                return False
-            if not current_dereferenced.content[feature].subsumes(other_dereferenced.content[feature]):
-                return False
-        return True
+        return _subsumes(self, other, {})
 
     def get_all_paths(self):
         """ Get the list of all path in the feature structure
@@ -262,6 +279,37 @@ class FeatureStructure:
             structure_variables = {}
         preprocessed_conditions = _preprocess_conditions(text)
         return _create_feature_structure(preprocessed_conditions, structure_variables)
+
+
+def _unify_simple_features(current, other, trail):
+    """ Unifies two dereferenced structures without content """
+    if current.value is None:
+        current.pointer = other
+        trail.append((current, None))
+    elif other.value is None or current.value == other.value:
+        other.pointer = current
+        trail.append((other, None))
+    else:
+        raise FeatureStructuresNotCompatibleException()
+
+
+def _subsumes(current, other, mapping):
+    """ Checks the subsumption, mapping (by id) the nodes of the current \
+    structure to the nodes of the other one """
+    current = current.get_dereferenced()
+    other = other.get_dereferenced()
+    if id(current) in mapping:
+        # A shared substructure must correspond to a shared substructure
+        return mapping[id(current)][1] is other
+    mapping[id(current)] = (current, other)
+    if current.value is not None and current.value != other.value:
+        return False
+    for feature, content in current.content.items():
+        if feature not in other.content:
+            return False
+        if not _subsumes(content, other.content[feature], mapping):
+            return False
+    return True
 
 
 def _find_closing_bracket(condition, start, opening="[", closing="]"):
@@ -322,13 +370,23 @@ def _preprocess_conditions(conditions, start=0, end=-1):
             reference = None
             pos += 1
         else:
-            current_value += current
+            current_value = _add_to_value(current_value, current)
             pos += 1
     if current_feature.strip():
         if isinstance(current_value, str):
             current_value = current_value.strip()
         res.append((current_feature.strip(), current_value, reference))
     return res
+
+
+def _add_to_value(current_value, current):
+    """ Adds a character to the value being read """
+    if isinstance(current_value, str):
+        return current_value + current
+    if not current.isspace():
+        # Something after the closing bracket of a structure
+        raise ParsingException()
+    return current_value
 
 
 def _create_feature_structure(conditions, structure_variables, existing_references=None, feature_structure=None):

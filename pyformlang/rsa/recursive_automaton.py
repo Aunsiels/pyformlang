@@ -141,11 +141,8 @@ class RecursiveAutomaton:
 
             head, body = production.split("->")
             head = head.strip()
-            body = body.strip()
+            body = _replace_empty_alternatives(body.strip())
             nonterminals.add(to_symbol(head))
-
-            if body == "":
-                body = Epsilon().to_text()
 
             if head in productions:
                 productions[head] += " | " + body
@@ -179,3 +176,33 @@ class RecursiveAutomaton:
 
     def __eq__(self, other):
         return self.is_equals_to(other)
+
+
+def _replace_empty_alternatives(body):
+    """ Replaces the empty alternatives of a body by epsilon
+
+    For example, "a S b |" becomes "a S b | epsilon" and "" becomes \
+    "epsilon".
+    """
+    epsilon = " " + Epsilon().to_text() + " "
+    result = []
+    # For each level of parentheses, whether the current alternative
+    # contains something
+    has_content = [False]
+    for char in body:
+        if char in "|)":
+            if not has_content[-1]:
+                result.append(epsilon)
+            if char == "|":
+                has_content[-1] = False
+            elif len(has_content) > 1:
+                has_content.pop()
+        elif char == "(":
+            has_content[-1] = True
+            has_content.append(False)
+        elif not char.isspace():
+            has_content[-1] = True
+        result.append(char)
+    if not has_content[-1]:
+        result.append(epsilon)
+    return "".join(result).strip()

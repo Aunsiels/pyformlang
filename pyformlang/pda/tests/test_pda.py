@@ -2,8 +2,9 @@
 from os import path
 
 from pyformlang.pda import PDA, State, StackSymbol, Symbol, Epsilon
-from pyformlang.cfg import Terminal
+from pyformlang.cfg import CFG, Terminal
 from pyformlang import finite_automaton
+from pyformlang.pda.cfg_variable_converter import CFGVariableConverter
 from pyformlang.pda.utils import PDAObjectCreator
 from pyformlang.regular_expression import Regex
 
@@ -358,3 +359,42 @@ class TestPDA:
         pda_networkx.write_as_dot("pda.dot")
         assert cfg.contains(["0", "1"])
         assert path.exists("pda.dot")
+
+    def test_converter_does_not_reuse_indices(self):
+        # An object equal to a state but not identical to it
+        state0 = State(0)
+        state1 = State(1)
+        other_state1 = State(1)
+        stack_symbol = StackSymbol("Z")
+        converter = CFGVariableConverter([state0, state1], [stack_symbol])
+        converter.to_cfg_combined_variable(state0, stack_symbol,
+                                           other_state1)
+        converter = CFGVariableConverter([state1, state0], [stack_symbol])
+        assert converter.to_cfg_combined_variable(
+            state0, stack_symbol, other_state1) == \
+            converter.to_cfg_combined_variable(state0, stack_symbol, state1)
+        assert converter.to_cfg_combined_variable(
+            state0, stack_symbol, other_state1) != \
+            converter.to_cfg_combined_variable(state0, stack_symbol, state0)
+
+    def test_add_final_state_adds_state(self):
+        pda = PDA()
+        pda.add_transition("q0", "a", "Z", "q0", [])
+        pda.set_start_state("q0")
+        pda.set_start_stack_symbol("Z")
+        pda.add_final_state("f")
+        assert State("f") in pda.states
+        assert not pda.to_empty_stack().to_cfg().contains(["a"])
+        pda_networkx = PDA.from_networkx(pda.to_networkx())
+        assert State("f") in pda_networkx.final_states
+
+    def test_push_epsilon(self):
+        for push in [[Epsilon()], ["epsilon"]]:
+            pda = PDA()
+            pda.add_transition("q", "a", "Z", "q", push)
+            pda.set_start_state("q")
+            pda.set_start_stack_symbol("Z")
+            assert pda.to_cfg().contains(["a"])
+            assert pda.stack_symbols == {StackSymbol("Z")}
+        cfg = CFG.from_text("S -> a b | b").get_prefix_language()
+        assert cfg.to_pda().to_cfg().contains(["a"])

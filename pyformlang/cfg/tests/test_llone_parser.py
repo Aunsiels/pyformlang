@@ -7,6 +7,7 @@ from os import path
 import pytest
 
 from pyformlang.cfg import CFG, Variable, Terminal, Epsilon
+from pyformlang.cfg.cfg import NotParsableException
 from pyformlang.cfg.llone_parser import LLOneParser
 from pyformlang.cfg.tests.test_cfg import get_example_text_duplicate
 from pyformlang.regular_expression import Regex
@@ -278,6 +279,27 @@ class TestLLOneParser:
              [Terminal("georges"), Terminal("sees"), Terminal("a"),
               Terminal("gorilla"), Terminal(".")]]
         parse_tree.write_as_dot("parse_tree.dot")
+
+    def test_nullable_production_first_set(self):
+        cfg = CFG.from_text("""S -> A c
+                               A -> B
+                               B -> b | epsilon""")
+        llone_parser = LLOneParser(cfg)
+        assert llone_parser.is_llone_parsable()
+        parse_tree = llone_parser.get_llone_parse_tree(["b", "c"])
+        assert parse_tree.get_leftmost_derivation()[-1] == \
+            [Terminal("b"), Terminal("c")]
+        parse_tree = llone_parser.get_llone_parse_tree(["c"])
+        assert parse_tree.get_leftmost_derivation()[-1] == [Terminal("c")]
+        cfg = CFG.from_text("""S -> A c
+                               A -> B | b
+                               B -> b | epsilon""")
+        assert not LLOneParser(cfg).is_llone_parsable()
+
+    def test_input_longer_than_derivation(self):
+        llone_parser = LLOneParser(CFG.from_text("S -> a"))
+        with pytest.raises(NotParsableException):
+            llone_parser.get_llone_parse_tree(["a", "a"])
 
 
 if __name__ == '__main__':

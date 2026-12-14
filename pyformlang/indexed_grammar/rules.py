@@ -95,7 +95,8 @@ class Rules:
             A couple with first the number of non consumption rules and then\
                 the number of consumption rules
         """
-        return len(self._rules), len(self._consumption_rules.values())
+        return len(self._rules), sum(
+            len(rules) for rules in self._consumption_rules.values())
 
     @property
     def consumption_rules(self) -> Dict[Any, Iterable[ConsumptionRule]]:

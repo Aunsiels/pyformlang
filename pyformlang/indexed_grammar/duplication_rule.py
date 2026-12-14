@@ -93,8 +93,8 @@ class DuplicationRule(ReducedRule):
 
     def __repr__(self):
         """Gives a string representation of the rule, ignoring the sigmas"""
-        return self._left_term + " -> " + self._right_terms[0] + \
-            " " + self._right_terms[1]
+        return str(self._left_term) + " -> " + str(self._right_terms[0]) + \
+            " " + str(self._right_terms[1])
 
     def __eq__(self, other):
         return other.is_duplication() and other.left_term == \

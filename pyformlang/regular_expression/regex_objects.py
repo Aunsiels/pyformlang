@@ -1,6 +1,8 @@
 """
 Representation of some objects used in regex.
 """
+import re
+
 import pyformlang
 
 
@@ -62,6 +64,10 @@ SPECIAL_SYMBOLS = CONCATENATION_SYMBOLS + \
                   EPSILON_SYMBOLS + \
                   PARENTHESIS
 
+# Characters to escape with a backslash when they are part of a symbol
+CHARACTERS_TO_ESCAPE = {symbol for symbol in SPECIAL_SYMBOLS
+                        if len(symbol) == 1} | {" ", "\\"}
+
 
 def to_node(value: str) -> Node:
     """ Transforms a given value into a node """
@@ -75,11 +81,31 @@ def to_node(value: str) -> Node:
         res = KleeneStar()
     elif value in EPSILON_SYMBOLS:
         res = Epsilon()
-    elif value[0] == "\\":
-        res = Symbol(value[1:])
     else:
-        res = Symbol(value)
+        # A backslash escapes the next character
+        res = Symbol(re.sub(r"\\(.)", r"\1", value, flags=re.DOTALL))
     return res
+
+
+def escape_symbol(value: str) -> str:
+    """ Writes a symbol so that the regex reader gives it back
+
+    Parameters
+    ----------
+    value : str
+        The value of the symbol
+
+    Returns
+    -------
+    escaped : str
+        The value with its special characters escaped
+    """
+    escaped = "".join("\\" + character
+                      if character in CHARACTERS_TO_ESCAPE else character
+                      for character in value)
+    if escaped in EPSILON_SYMBOLS:
+        escaped = "\\" + escaped
+    return escaped
 
 
 class Operator(Node):  # pylint: disable=too-few-public-methods
@@ -114,7 +140,7 @@ class Symbol(Node):  # pylint: disable=too-few-public-methods
     """
 
     def get_str_repr(self, sons_repr):
-        return str(self.value)
+        return escape_symbol(str(self.value))
 
     def get_cfg_rules(self, current_symbol, sons):
         """ Gets the rules for a context-free grammar to represent the \
@@ -207,6 +233,10 @@ class Empty(Symbol):  # pylint: disable=too-few-public-methods
 
     def __init__(self):
         super().__init__("Empty")
+
+    def get_str_repr(self, sons_repr):
+        # Empty parentheses are read back as the empty language
+        return "()"
 
     def get_cfg_rules(self, current_symbol, sons):
         return []

@@ -6,6 +6,7 @@ from pyformlang.indexed_grammar import DuplicationRule
 from pyformlang.indexed_grammar import Rules
 from pyformlang.indexed_grammar import ConsumptionRule
 from pyformlang.indexed_grammar import EndRule
+from pyformlang.indexed_grammar.rule_ordering import RuleOrdering
 from pyformlang.indexed_grammar.tests.test_indexed_grammar \
     import get_example_rules
 
@@ -53,3 +54,24 @@ class TestIndexedGrammar:
         assert rules.length == (4, 2)
         rules.add_production("S", "Cinit", "end")
         assert rules.length == (5, 2)
+
+    def test_rules_length(self):
+        """ The length counts the rules """
+        rules = Rules([ConsumptionRule("f", "A", "B"),
+                       ConsumptionRule("f", "C", "D")])
+        assert rules.length == (0, 2)
+        rules = Rules([ProductionRule("S", "A", "f")])
+        assert rules.length == (1, 0)
+
+    def test_reverse_ordering(self):
+        """ Tests the reversed ordering """
+        l_rules = get_example_rules()
+        ordering = RuleOrdering(l_rules, {})
+        assert ordering.reverse() == l_rules[::-1]
+
+    def test_representation_non_string(self):
+        """ Representations of rules with symbols which are not strings """
+        assert str(ConsumptionRule(1, 2, 3)) == "2 [ 1 ] -> 3"
+        assert str(DuplicationRule(1, 2, 3)) == "1 -> 2 3"
+        assert str(EndRule(1, 2)) == "1 -> 2"
+        assert str(ProductionRule(1, 2, 3)) == "1 -> 2[ 3 ]"

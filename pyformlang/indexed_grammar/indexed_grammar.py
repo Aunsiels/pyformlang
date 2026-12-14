@@ -27,11 +27,20 @@ class IndexedGrammar:
                  start_variable: Any = "S"):
         self.rules = rules
         self.start_variable = start_variable
+        self.non_terminals = set()
+        self.marked = {}
+        self._initialize_marked()
+
+    def _initialize_marked(self):
+        """ Computes the non-terminals and the initial marked sets.
+
+        The rules may have changed since the creation of the grammar, so \
+        this is done again for each emptiness check.
+        """
         # Precompute all non-terminals
-        self.non_terminals = rules.non_terminals
+        self.non_terminals = self.rules.non_terminals
         self.non_terminals.append(self.start_variable)
         self.non_terminals = set(self.non_terminals)
-        # We cache the marked items in case of future update of the query
         self.marked = {}
         # Initialize the marked symbols
         # Mark the identity
@@ -40,11 +49,9 @@ class IndexedGrammar:
             temp = frozenset({non_terminal_a})
             self.marked[non_terminal_a].add(temp)
         # Mark all end symbols
-        for non_terminal_a in self.non_terminals:
-            if exists(self.rules.rules,
-                      lambda x: x.is_end_rule()
-                      and x.left_term == non_terminal_a):
-                self.marked[non_terminal_a].add(frozenset())
+        for rule in self.rules.rules:
+            if rule.is_end_rule():
+                self.marked[rule.left_term].add(frozenset())
 
     @property
     def terminals(self) -> Iterable[Any]:
@@ -108,8 +115,7 @@ class IndexedGrammar:
         was_modified = False
         # f_rules contains the consumption rules associated with
         # the current production symbol
-        f_rules = self.rules.consumption_rules.setdefault(
-            rule.production, [])
+        f_rules = self.rules.consumption_rules.get(rule.production, [])
         # l_rules contains the left symbol plus what is marked on
         # the right side
         l_temp = [(x.left_term,
@@ -150,6 +156,7 @@ class IndexedGrammar:
         is_empty : bool
             Whether the grammar is empty or not
         """
+        self._initialize_marked()
         # To know when no more modification are done
         was_modified = True
         while was_modified:
@@ -330,7 +337,7 @@ class IndexedGrammar:
                        [left, right]):
                     l_rules.append(rule)
         rules = Rules(l_rules, self.rules.optim)
-        return IndexedGrammar(rules)
+        return IndexedGrammar(rules, self.start_variable)
 
     def intersection(self, other: Any) -> "IndexedGrammar":
         """ Computes the intersection of the current indexed grammar with the \
@@ -427,48 +434,29 @@ def addrec_ter(l_sets, marked_left):
     left of the production rule
     :return Whether an element was actually marked
     """
-    # End condition, nothing left to process
-    temp_in = [x[0] for x in l_sets]
-    exists_after = [
-        exists(l_sets[index + 1:], lambda x: x[0] == l_sets[index][0])
-        for index in range(len(l_sets))]
-    exists_before = [l_sets[index][0] in temp_in[:index]
-                     for index in range(len(l_sets))]
-    marked_sets = [l_sets[index][1] for index in range(len(l_sets))]
-    marked_sets = [sorted(x, key=lambda x: -len(x)) for x in marked_sets]
+    # Each non-terminal C must be consumed by exactly one of its consumption
+    # rules, so we pick one set marked for the right side of one of them.
+    marked_by_symbol = {}
+    for symbol, marked_sets in l_sets:
+        marked_by_symbol.setdefault(symbol, set()).update(marked_sets)
     # Try to optimize by having an order of the sets
-    sorted_zip = sorted(zip(exists_after, exists_before, marked_sets),
-                        key=lambda x: -len(x[2]))
-    exists_after, exists_before, marked_sets = \
-        zip(*sorted_zip)
+    marked_sets_by_symbol = sorted(marked_by_symbol.values(), key=len)
     res = False
     # contains tuples of index, temp_set
     to_process = [(0, frozenset())]
     done = set()
     while to_process:
         index, new_temp = to_process.pop()
-        if index >= len(l_sets):
-            # Check if at least one non-terminal was considered, then if the
-            # set of non-terminals considered is marked of the right
-            # non-terminal in the production rule, then if a new set is
-            # marked or not
+        if index >= len(marked_sets_by_symbol):
+            # A set was chosen for each non-terminal, we check whether the
+            # union is new
             if new_temp not in marked_left:
                 marked_left.add(new_temp)
                 res = True
             continue
-        if exists_before[index] or exists_after[index]:
-            to_append = (index + 1, new_temp)
-            to_process.append(to_append)
-        if not exists_before[index]:
-            # For all sets which were marked for the current consumption rule
-            for marked_set in marked_sets[index]:
-                if marked_set <= new_temp:
-                    to_append = (index + 1, new_temp)
-                elif new_temp <= marked_set:
-                    to_append = (index + 1, marked_set)
-                else:
-                    to_append = (index + 1, new_temp.union(marked_set))
-                if to_append not in done:
-                    done.add(to_append)
-                    to_process.append(to_append)
+        for marked_set in marked_sets_by_symbol[index]:
+            to_append = (index + 1, new_temp.union(marked_set))
+            if to_append not in done:
+                done.add(to_append)
+                to_process.append(to_append)
     return res

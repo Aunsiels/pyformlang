@@ -352,6 +352,82 @@ class TestIndexedGrammar:
         i_inter = indexed_grammar.intersection(Regex("a.b"))
         assert i_inter
 
+    def test_several_consumption_rules_empty(self):
+        """ A consumed symbol must use one of its consumption rules """
+        l_rules = [ProductionRule("S", "A", "f"),
+                   ConsumptionRule("f", "A", "B"),
+                   ConsumptionRule("f", "A", "C")]
+        for i in range(9):
+            assert IndexedGrammar(Rules(l_rules, i)).is_empty()
+        l_rules.append(EndRule("C", "c"))
+        for i in range(9):
+            assert not IndexedGrammar(Rules(l_rules, i)).is_empty()
+
+    def test_several_consumption_rules_duplication(self):
+        """ Both consumed symbols must derive a word """
+        l_rules = [ProductionRule("S", "D", "f"),
+                   DuplicationRule("D", "A", "B"),
+                   ConsumptionRule("f", "A", "Afinal"),
+                   ConsumptionRule("f", "A", "Aother"),
+                   ConsumptionRule("f", "B", "Bfinal"),
+                   EndRule("Afinal", "a")]
+        for i in range(9):
+            assert IndexedGrammar(Rules(l_rules, i)).is_empty()
+        l_rules.append(EndRule("Bfinal", "b"))
+        for i in range(9):
+            assert not IndexedGrammar(Rules(l_rules, i)).is_empty()
+
+    def test_optim_without_start_in_graph(self):
+        """ The orderings must work when S is not in the rule graph """
+        l_rules = [DuplicationRule("A", "B", "C"), EndRule("S", "a")]
+        for i in range(9):
+            assert not IndexedGrammar(Rules(l_rules, i)).is_empty()
+
+    def test_duplicated_consumption_rule(self):
+        """ Duplicated consumption rules are allowed """
+        l_rules = [ProductionRule("S", "A", "f"),
+                   ConsumptionRule("f", "A", "B"),
+                   ConsumptionRule("f", "A", "B"),
+                   EndRule("B", "b")]
+        assert not IndexedGrammar(Rules(l_rules)).is_empty()
+        assert ConsumptionRule("f", "A", "B") == \
+            ConsumptionRule("f", "A", "B")
+        assert ConsumptionRule("f", "A", "B") != \
+            ConsumptionRule("g", "A", "B")
+
+    def test_removal_useless_keeps_start_variable(self):
+        """ The start variable is kept when removing useless rules """
+        l_rules = [DuplicationRule("Z", "A", "B"),
+                   EndRule("A", "a"),
+                   EndRule("B", "b")]
+        i_grammar = IndexedGrammar(Rules(l_rules), start_variable="Z")
+        i_grammar2 = i_grammar.remove_useless_rules()
+        assert i_grammar2.start_variable == "Z"
+        assert not i_grammar2.is_empty()
+
+    def test_intersection_start_variable(self):
+        """ The start variable is used in the intersection """
+        l_rules = [DuplicationRule("Z", "A", "B"),
+                   EndRule("A", "a"),
+                   EndRule("B", "b")]
+        i_grammar = IndexedGrammar(Rules(l_rules), start_variable="Z")
+        assert not i_grammar.intersection(Regex("a b")).is_empty()
+        assert i_grammar.intersection(Regex("b a")).is_empty()
+
+    def test_is_empty_after_rules_change(self):
+        """ is_empty takes into account the changes of the rules """
+        rules = Rules([ProductionRule("S", "A", "f"),
+                       ConsumptionRule("f", "A", "B"),
+                       EndRule("B", "b")])
+        i_grammar = IndexedGrammar(rules)
+        assert not i_grammar.is_empty()
+        rules.remove_production("S", "A", "f")
+        assert i_grammar.is_empty()
+        rules.add_production("S", "X", "f")
+        assert i_grammar.is_empty()
+        rules.add_production("S", "A", "f")
+        assert not i_grammar.is_empty()
+
 
 def get_example_rules():
     """ Duplicate example of rules """

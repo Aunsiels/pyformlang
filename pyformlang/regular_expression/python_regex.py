@@ -8,51 +8,41 @@ import unicodedata
 
 # pylint: disable=cyclic-import
 from pyformlang.regular_expression import regex, MisformedRegexError
-from pyformlang.regular_expression.regex_reader import \
-    WRONG_PARENTHESIS_MESSAGE
+from pyformlang.regular_expression.regex_objects import escape_symbol
 
-PRINTABLES = list(string.printable)
+# The characters matched by "." and by the negations ([^...], \D, \S, \W)
+PRINTABLES = set(string.printable)
 
-TRANSFORMATIONS = {
-    "|": "\\|",
-    "(": "\\(",
-    ")": "\\)",
-    "*": "\\*",
-    "+": "\\+",
-    ".": "\\.",
-    "$": "\\$",
-    "\n": "",
-    " ": "\\ ",
-    '\\': '\\\\',
-    "?": "\\?"
-}
-
-RECOMBINE = {
-    "\\b": "\b",
-    "\\n": "\n",
-    "\\r": "\r",
-    "\\t": "\t",
-    "\\f": "\f"
-}
-
-ESCAPED_PRINTABLES = [TRANSFORMATIONS.get(x, x)
-                      for x in PRINTABLES
-                      if TRANSFORMATIONS.get(x, x)]
-
-DOT_REPLACEMENT = "(" + "|".join(ESCAPED_PRINTABLES) + ")"
-
-TO_ESCAPE_IN_BRACKETS = "(+*)?"
+DIGITS = set(string.digits)
+WHITESPACES = set(" \t\n\r\f\v")
+WORD_CHARACTERS = set(string.ascii_letters + string.digits + "_")
 
 SHORTCUTS = {
-    " ": "\\ ",  # We have to do this due to how Regex separate words
-    r"\d": "[0-9]",
-    r"\s": "[\\ \t\n\r\f\v]",
-    r"\w": "[a-zA-Z0-9_]"
+    "d": DIGITS,
+    "D": PRINTABLES - DIGITS,
+    "s": WHITESPACES,
+    "S": PRINTABLES - WHITESPACES,
+    "w": WORD_CHARACTERS,
+    "W": PRINTABLES - WORD_CHARACTERS,
 }
 
-HEXASTRING = "0123456789ABCDEF"
-OCTAL = "01234567"
-ESCAPED_OCTAL = ["\\0", "\\1", "\\2", "\\3", "\\4", "\\5", "\\6", "\\7"]
+CONTROL_CHARACTERS = {
+    "a": "\a",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+# Number of hexadecimal digits after \x, \u and \U
+HEXADECIMAL_ESCAPES = {"x": 2, "u": 4, "U": 8}
+
+OCTAL_DIGITS = set("01234567")
+DECIMAL_DIGITS = set("0123456789")
+
+# Only ASCII digits, as in the re module
+REPETITION = re.compile(r"\{([0-9]*)(,([0-9]*))?\}")
 
 
 class PythonRegex(regex.Regex):
@@ -65,8 +55,17 @@ class PythonRegex(regex.Regex):
     * positive closure +
     * . for all printable characters
     * ? for optional character/group
-    * Repetition of characters with {m} and {n,m}q
-    * Shortcuts: \\d, \\s, \\w
+    * Repetition of characters with {m}, {m,n}, {m,} and {,n}
+    * Shortcuts: \\d, \\s, \\w, \\D, \\S, \\W
+    * Escaped characters, such as \\t, \\x41 or \\N{DIGIT ONE}
+    * Non-capturing groups (?:...) and named groups (?P<name>...)
+    * Lazy quantifiers, which describe the same language as greedy ones
+
+    As the whole string is matched, a leading ^ or \\A, a trailing $ or \\Z
+    and a leading \\b are ignored. Features beyond regular languages or
+    changing the meaning of the regex raise a MisformedRegexError:
+    backreferences, lookarounds, other anchors and word boundaries,
+    possessive quantifiers, atomic groups, conditional groups and flags.
 
     Parameters
     ----------
@@ -77,7 +76,7 @@ class PythonRegex(regex.Regex):
     Raises
     ------
     MisformedRegexError
-        If the regular expression is misformed.
+        If the regular expression is misformed or not supported.
 
     Examples
     --------
@@ -99,317 +98,269 @@ class PythonRegex(regex.Regex):
     """
 
     def __init__(self, python_regex):
-        if not isinstance(python_regex, str):
-            python_regex = python_regex.pattern
+        if isinstance(python_regex, str):
+            compiled = re.compile(python_regex)  # Check if it is valid
         else:
-            re.compile(python_regex)  # Check if it is valid
-
+            compiled = python_regex
+            python_regex = python_regex.pattern
+        if compiled.flags & ~re.UNICODE:
+            raise MisformedRegexError("Flags are not supported.",
+                                      python_regex)
         self._python_regex = python_regex
-        self._replace_shortcuts()
-        self._escape_in_brackets()
-        self._preprocess_brackets()
-        self._preprocess_positive_closure()
-        self._preprocess_optional()
-        self._separate()
-        self._python_regex = self._python_regex.lstrip('\b')
-        super().__init__(self._python_regex)
+        super().__init__(_PythonRegexTranslator(python_regex).translate())
 
-    def _separate(self):
-        regex_temp = []
-        for symbol in self._python_regex:
-            if self._should_escape_next_symbol(regex_temp):
-                regex_temp[-1] += symbol
+
+class _Fragment:
+    """ A part of a Python regex translated into the syntax of Regex
+
+    Parameters
+    ----------
+    text : str
+        The translation, empty when the part only matches the empty word
+    start_anchored : bool
+        Whether the part contains ^ or \\A
+    end_anchored : bool
+        Whether the part contains $ or \\Z
+    """
+
+    # pylint: disable=too-few-public-methods
+
+    def __init__(self, text, start_anchored=False, end_anchored=False):
+        self.text = text
+        self.start_anchored = start_anchored
+        self.end_anchored = end_anchored
+
+
+class _PythonRegexTranslator:
+    """ Translates a valid Python regex into the syntax of Regex
+
+    It follows the rules of the parser of the re module.
+
+    Parameters
+    ----------
+    python_regex : str
+        The Python regex, already checked by re.compile
+    """
+
+    def __init__(self, python_regex):
+        self._regex = python_regex
+        self._position = 0
+
+    def translate(self):
+        """ Gives the translation into the syntax of Regex """
+        # A word boundary at the beginning is ignored
+        while self._regex.startswith("\\b", self._position):
+            self._position += 2
+        return self._parse_alternation().text or "$"
+
+    def _error(self, message):
+        return MisformedRegexError(message, self._regex)
+
+    def _peek(self, offset=0):
+        position = self._position + offset
+        return self._regex[position:position + 1]
+
+    def _parse_alternation(self):
+        branches = [self._parse_branch()]
+        while self._peek() == "|":
+            self._position += 1
+            branches.append(self._parse_branch())
+        if len(branches) == 1:
+            return branches[0]
+        text = " | ".join(branch.text or "$" for branch in branches)
+        return _Fragment(text,
+                         any(branch.start_anchored for branch in branches),
+                         any(branch.end_anchored for branch in branches))
+
+    def _parse_branch(self):
+        texts = []
+        start_anchored = False
+        end_anchored = False
+        while self._peek() not in ("", "|", ")"):
+            item = self._parse_quantified_item()
+            # Anchors are only allowed where they do nothing
+            if item.start_anchored and texts:
+                raise self._error("^ and \\A must be at the beginning.")
+            if end_anchored and item.text:
+                raise self._error("$ and \\Z must be at the end.")
+            start_anchored = start_anchored or item.start_anchored
+            end_anchored = end_anchored or item.end_anchored
+            if item.text:
+                texts.append(item.text)
+        return _Fragment(" ".join(texts), start_anchored, end_anchored)
+
+    def _parse_quantified_item(self):
+        item = self._parse_item()
+        bounds = self._parse_quantifier()
+        if bounds is None:
+            return item
+        if item.start_anchored or item.end_anchored:
+            raise self._error("Repeated anchors are not supported.")
+        return _Fragment(_repeat(item.text, *bounds))
+
+    def _parse_quantifier(self):
+        """ Gives the minimum and the maximum (None when unbounded) """
+        character = self._peek()
+        if character in ("*", "+", "?"):
+            self._position += 1
+            bounds = {"*": (0, None), "+": (1, None), "?": (0, 1)}[character]
+        else:
+            match = REPETITION.match(self._regex, self._position)
+            # {} is not a repetition, but the characters { and }
+            if match is None or match.group(0) == "{}":
+                return None
+            self._position = match.end()
+            minimum = int(match.group(1) or "0")
+            if match.group(2) is None:
+                bounds = (minimum, minimum)
+            elif match.group(3):
+                bounds = (minimum, int(match.group(3)))
             else:
-                regex_temp.append(symbol)
-        regex_temp = self._recombine(regex_temp)
-        regex_temp_dot = []
-        for symbol in regex_temp:
-            if symbol == ".":
-                regex_temp_dot.append(DOT_REPLACEMENT)
+                bounds = (minimum, None)
+        if self._peek() == "?":
+            # A lazy quantifier matches the same words as a greedy one
+            self._position += 1
+        elif self._peek() == "+":
+            raise self._error("Possessive quantifiers are not supported.")
+        return bounds
+
+    def _parse_item(self):
+        character = self._peek()
+        if character == "(":
+            return self._parse_group()
+        if character == "[":
+            return _Fragment(_union(self._parse_set()))
+        if character == "\\":
+            return self._parse_escape()
+        self._position += 1
+        if character == ".":
+            return _Fragment(_union(PRINTABLES - {"\n"}))
+        if character == "^":
+            return _Fragment("", start_anchored=True)
+        if character == "$":
+            return _Fragment("", end_anchored=True)
+        return _Fragment(escape_symbol(character))
+
+    def _parse_group(self):
+        self._position += 1
+        if self._regex.startswith("?:", self._position):
+            self._position += 2
+        elif self._regex.startswith("?P<", self._position):
+            self._position = self._regex.index(">", self._position) + 1
+        elif self._peek() == "?":
+            raise self._error("Lookarounds, backreferences, atomic groups, "
+                              "flags and comments are not supported.")
+        inner = self._parse_alternation()
+        self._position += 1
+        text = "(" + inner.text + ")" if inner.text else ""
+        return _Fragment(text, inner.start_anchored, inner.end_anchored)
+
+    def _parse_escape(self):
+        character = self._peek(1)
+        if character in SHORTCUTS:
+            self._position += 2
+            return _Fragment(_union(SHORTCUTS[character]))
+        if character == "A":
+            self._position += 2
+            return _Fragment("", start_anchored=True)
+        if character == "Z":
+            self._position += 2
+            return _Fragment("", end_anchored=True)
+        if character in ("b", "B"):
+            raise self._error("Word boundaries are not supported.")
+        if character in DECIMAL_DIGITS and not self._is_octal_escape():
+            raise self._error("Backreferences are not supported.")
+        return _Fragment(escape_symbol(self._parse_character_escape()))
+
+    def _is_octal_escape(self):
+        """ Whether the escape starting with a digit is an octal escape """
+        return self._peek(1) == "0" or (
+            self._peek(1) in OCTAL_DIGITS and self._peek(2) in OCTAL_DIGITS
+            and self._peek(3) in OCTAL_DIGITS)
+
+    def _parse_character_escape(self):
+        """ Reads an escape representing a single character """
+        character = self._peek(1)
+        self._position += 2
+        if character in CONTROL_CHARACTERS:
+            return CONTROL_CHARACTERS[character]
+        if character in HEXADECIMAL_ESCAPES:
+            end = self._position + HEXADECIMAL_ESCAPES[character]
+            code = self._regex[self._position:end]
+            self._position = end
+            return chr(int(code, 16))
+        if character == "N":
+            end = self._regex.index("}", self._position)
+            name = self._regex[self._position + 1:end]
+            self._position = end + 1
+            return unicodedata.lookup(name)
+        if character in OCTAL_DIGITS:
+            # Up to three octal digits
+            code = character
+            while len(code) < 3 and self._peek() in OCTAL_DIGITS:
+                code += self._peek()
+                self._position += 1
+            return chr(int(code, 8))
+        return character
+
+    def _parse_set(self):
+        """ Reads [...] and gives the set of the matched characters """
+        self._position += 1
+        negated = self._peek() == "^"
+        if negated:
+            self._position += 1
+        characters = set()
+        # A ] at the beginning is a character
+        first = True
+        while self._peek() != "]" or first:
+            first = False
+            low = self._parse_set_item()
+            if isinstance(low, set):
+                characters |= low
+            elif self._peek() == "-" and self._peek(1) != "]":
+                self._position += 1
+                high = self._parse_set_item()
+                characters |= {chr(code)
+                               for code in range(ord(low), ord(high) + 1)}
             else:
-                regex_temp_dot.append(symbol)
-        self._python_regex = " ".join(regex_temp_dot)
+                characters.add(low)
+        self._position += 1
+        if negated:
+            return PRINTABLES - characters
+        return characters
 
-    def _preprocess_brackets(self):
-        regex_temp = []
-        in_brackets = 0
-        in_brackets_temp = []
-        for symbol in self._python_regex:
-            if symbol == "[" and not self._should_escape_next_symbol(regex_temp) and \
-                    (in_brackets == 0 or not self._should_escape_next_symbol(in_brackets_temp[-1])):
-                in_brackets += 1
-                in_brackets_temp.append([])
-            elif symbol == "]" and in_brackets >= 1 and not self._should_escape_next_symbol(in_brackets_temp[-1]):
-                if len(in_brackets_temp) == 1:
-                    regex_temp.append("(")
-                    regex_temp += self._preprocess_brackets_content(
-                        in_brackets_temp[-1])
-                    regex_temp.append(")")
-                else:
-                    in_brackets_temp[-2].append(
-                        "(" +
-                        "".join(
-                            self._preprocess_brackets_content(
-                                in_brackets_temp[-1])) +
-                        ")")
-                in_brackets -= 1
-                in_brackets_temp.pop()
-            elif in_brackets > 0:
-                if self._should_escape_next_symbol(in_brackets_temp[-1]):
-                    in_brackets_temp[-1][-1] += symbol
-                elif symbol == "|":
-                    in_brackets_temp[-1].append("\\|")
-                else:
-                    in_brackets_temp[-1].append(symbol)
-            else:
-                if self._should_escape_next_symbol(regex_temp):
-                    regex_temp[-1] += symbol
-                else:
-                    regex_temp.append(symbol)
-        self._python_regex = "".join(regex_temp)
+    def _parse_set_item(self):
+        """ Gives a character, or a set of characters for shortcuts """
+        character = self._peek()
+        if character != "\\":
+            self._position += 1
+            return character
+        if self._peek(1) in SHORTCUTS:
+            self._position += 2
+            return SHORTCUTS[self._peek(-1)]
+        if self._peek(1) == "b":
+            # In a set, \b is the backspace
+            self._position += 2
+            return "\b"
+        return self._parse_character_escape()
 
-    @staticmethod
-    def _recombine(regex_to_recombine):
-        temp = []
-        idx = 0
-        while idx < len(regex_to_recombine):
-            if regex_to_recombine[idx] == "\\x" and idx < len(regex_to_recombine) - 2 \
-                    and regex_to_recombine[idx + 1] in HEXASTRING \
-                    and regex_to_recombine[idx + 2] in HEXASTRING:
-                next_str = "".join(regex_to_recombine[idx + 1:idx + 3])
-                s_trans = chr(int(next_str, 16))
-                temp.append(TRANSFORMATIONS.get(s_trans, s_trans))
-                idx += 3
-            elif regex_to_recombine[idx] in ESCAPED_OCTAL \
-                    and idx < len(regex_to_recombine) - 2 \
-                    and regex_to_recombine[idx + 1] in OCTAL \
-                    and regex_to_recombine[idx + 2] in OCTAL:
-                next_str = "".join(regex_to_recombine[idx:idx + 3])[1:]
-                s_trans = chr(int(next_str, 8))
-                temp.append(TRANSFORMATIONS.get(s_trans, s_trans))
-                idx += 3
-            elif regex_to_recombine[idx] == "\\N":
-                idx_end = idx
-                while regex_to_recombine[idx_end] != "}":
-                    idx_end += 1
-                name = "".join(regex_to_recombine[idx + 2: idx_end])
-                name = unicodedata.lookup(name)
-                temp.append(TRANSFORMATIONS.get(name, name))
-                idx = idx_end + 1
-            elif regex_to_recombine[idx] == "\\u":
-                unicode_str = "".join(regex_to_recombine[idx + 1: idx + 5])
-                decoded = chr(int(unicode_str, 16))
-                temp.append(TRANSFORMATIONS.get(decoded, decoded))
-                idx = idx + 5
-            elif regex_to_recombine[idx] == "\\U":
-                unicode_str = "".join(regex_to_recombine[idx + 1: idx + 9])
-                decoded = chr(int(unicode_str, 16))
-                temp.append(TRANSFORMATIONS.get(decoded, decoded))
-                idx = idx + 9
-            else:
-                temp.append(regex_to_recombine[idx])
-                idx += 1
-        res = []
-        for x in temp:
-            if x in RECOMBINE:
-                res.append(RECOMBINE[x])
-            else:
-                res.append(x)
-        return res
 
-    def _preprocess_brackets_content(self, bracket_content):
-        bracket_content_temp = []
-        previous_is_valid_for_range = False
-        for i, symbol in enumerate(bracket_content):
-            # We have a range
-            if symbol == "-" and not self._should_escape_next_symbol(bracket_content_temp):
-                if not previous_is_valid_for_range or i == len(bracket_content) - 1:
-                    # False alarm, no range
-                    bracket_content_temp.append("-")
-                    previous_is_valid_for_range = True
-                else:
-                    # We insert all the characters in the range
-                    bracket_content[i - 1] = self._recombine(bracket_content[i - 1])
-                    for j in range(ord(bracket_content[i - 1][-1]) + 1,
-                                   ord(bracket_content[i + 1][-1])):
-                        next_char = chr(j)
-                        if next_char in TRANSFORMATIONS:
-                            bracket_content_temp.append(TRANSFORMATIONS[next_char])
-                        else:
-                            bracket_content_temp.append(next_char)
-                    previous_is_valid_for_range = False
-            else:
-                if self._should_escape_next_symbol(bracket_content_temp):
-                    bracket_content_temp[-1] += symbol
-                else:
-                    bracket_content_temp.append(symbol)
-                if (i != 0 and bracket_content[i - 1] == "-"
-                        and not previous_is_valid_for_range):
-                    previous_is_valid_for_range = False
-                else:
-                    previous_is_valid_for_range = True
-        bracket_content_temp = self._preprocess_negation(bracket_content_temp)
-        bracket_content_temp = self._insert_or(bracket_content_temp)
-        bracket_content_temp = self._recombine(bracket_content_temp)
-        return bracket_content_temp
+def _union(characters):
+    """ Translates a set of characters """
+    if not characters:
+        # Empty parentheses are the empty language
+        return "()"
+    return "(" + " | ".join(escape_symbol(character)
+                            for character in sorted(characters)) + ")"
 
-    @staticmethod
-    def _preprocess_negation(bracket_content):
-        if not bracket_content or bracket_content[0] != "^":
-            return bracket_content
-        # We inverse everything
-        return [x for x in ESCAPED_PRINTABLES if x not in bracket_content]
 
-    @staticmethod
-    def _insert_or(l_to_modify):
-        res = []
-        for x in l_to_modify:
-            res.append(x)
-            res.append("|")
-        if res:
-            return res[:-1]
-        return res
-
-    def _find_previous_opening_parenthesis(self, split_sequence):
-        counter = 0
-        for i in range(len(split_sequence) - 1, -1, -1):
-            temp = split_sequence[i]
-            if temp == ")":
-                counter += 1
-            elif temp == "(" and counter == 1:
-                return i
-            elif temp == "(":
-                counter -= 1
-        raise MisformedRegexError(WRONG_PARENTHESIS_MESSAGE,
-                                  self._python_regex)
-
-    def _preprocess_positive_closure(self):
-        regex_temp = []
-        for symbol in self._python_regex:
-            if symbol != "+" or (self._should_escape_next_symbol(regex_temp)):
-                if self._should_escape_next_symbol(regex_temp):
-                    regex_temp[-1] += symbol
-                else:
-                    regex_temp.append(symbol)
-            elif regex_temp[-1] != ")":
-                regex_temp.append(regex_temp[-1])
-                regex_temp.append("*")
-            else:
-                pos_opening = \
-                    self._find_previous_opening_parenthesis(regex_temp)
-                for j in range(pos_opening, len(regex_temp)):
-                    regex_temp.append(regex_temp[j])
-                regex_temp.append("*")
-        regex_temp = self._add_repetition(regex_temp)
-        self._python_regex = "".join(regex_temp)
-
-    @staticmethod
-    def _is_repetition(regex_list, idx):
-        if regex_list[idx] == "{":
-            end = idx
-            for i in range(idx + 1, len(regex_list)):
-                if regex_list[i] == "}":
-                    end = i
-                    break
-            inner = "".join(regex_list[idx + 1:end])
-            if "," in inner:
-                split = inner.split(",")
-                if len(split) != 2 or not split[0].isdigit() or not split[1].isdigit():
-                    return None
-                return int(split[0]), int(split[1]), end
-            if inner.isdigit():
-                return int(inner), end
-        return None
-
-    @staticmethod
-    def _find_repeated_sequence(regex_list):
-        if regex_list[-1] != ")":
-            return [regex_list[-1]]
-        res = [")"]
-        counter = -1
-        for i in range(len(regex_list) - 2, -1, -1):
-            if regex_list[i] == "(":
-                counter += 1
-                res.append("(")
-                if counter == 0:
-                    return res[::-1]
-            elif regex_list[i] == ")":
-                counter -= 1
-                res.append(")")
-            else:
-                res.append(regex_list[i])
-        return []
-
-    def _add_repetition(self, regex_list):
-        res = []
-        idx = 0
-        while idx < len(regex_list):
-            rep = self._is_repetition(regex_list, idx)
-            if rep is None:
-                res.append(regex_list[idx])
-                idx += 1
-                continue
-            if len(rep) == 2:
-                min_rep, end = rep
-                max_rep = min_rep
-            else:
-                min_rep, max_rep, end = rep
-            repeated = self._find_repeated_sequence(res)
-            # The sequence is already at the end of res. We remove it, so
-            # that it can also be repeated zero times.
-            del res[len(res) - len(repeated):]
-            for _ in range(min_rep):
-                res.extend(repeated)
-            for _ in range(min_rep, max_rep):
-                res.extend(repeated)
-                res.append("?")
-            if max_rep == 0:
-                res.append("$")
-            idx = end + 1
-        return res
-
-    def _preprocess_optional(self):
-        regex_temp = []
-        for symbol in self._python_regex:
-            if symbol == "?":
-                if regex_temp[-1] == ")":
-                    regex_temp[-1] = "|$)"
-                elif regex_temp[-1] == "\\":
-                    regex_temp[-1] = "?"
-                else:
-                    regex_temp[-1] = "(" + regex_temp[-1] + "|$)"
-            else:
-                if self._should_escape_next_symbol(regex_temp):
-                    regex_temp[-1] += symbol
-                else:
-                    regex_temp.append(symbol)
-        self._python_regex = "".join(regex_temp)
-
-    @staticmethod
-    def _should_escape_next_symbol(regex_temp):
-        return regex_temp and regex_temp[-1] == "\\"
-
-    def _escape_in_brackets(self):
-        regex_temp = []
-        in_brackets = False
-        for symbol in self._python_regex:
-            if (symbol == "["
-                    and not self._should_escape_next_symbol(regex_temp)):
-                in_brackets = True
-            elif (symbol == "]"
-                  and not self._should_escape_next_symbol(regex_temp)):
-                in_brackets = False
-            if (in_brackets
-                    and not self._should_escape_next_symbol(regex_temp)
-                    and symbol in TO_ESCAPE_IN_BRACKETS):
-                regex_temp.append("\\" + symbol)
-            elif self._should_escape_next_symbol(regex_temp):
-                regex_temp[-1] += symbol
-            else:
-                regex_temp.append(symbol)
-        self._python_regex = "".join(regex_temp)
-
-    def _replace_shortcuts(self):
-        for to_replace, replacement in SHORTCUTS.items():
-            self._python_regex = self._python_regex.replace(to_replace,
-                                                            replacement)
+def _repeat(text, minimum, maximum):
+    """ Translates a repetition, maximum being None when unbounded """
+    if not text or maximum == 0:
+        return ""
+    parts = [text] * minimum
+    if maximum is None:
+        parts.append(text + " *")
+    else:
+        parts += ["(" + text + " | $)"] * (maximum - minimum)
+    return " ".join(parts)

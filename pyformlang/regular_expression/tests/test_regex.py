@@ -292,3 +292,73 @@ class TestRegex:
     def test_backslash(self):
         assert Regex("(\\\\|])").accepts("\\")
         assert Regex("(\\\\|])").accepts("]")
+
+    def test_operands_keep_their_language(self):
+        regex0 = Regex("a")
+        regex1 = Regex("b")
+        assert (regex0 | regex1).accepts(["b"])
+        assert not regex0.accepts(["b"])
+        regex0 = Regex("a")
+        (regex0 + regex1).to_epsilon_nfa()
+        assert regex0.accepts(["a"])
+        assert not regex0.accepts(["a", "b"])
+        assert regex0.kleene_star().accepts([])
+        assert not regex0.accepts([])
+        regex = Regex("a b")
+        assert regex.accepts(["a", "b"])
+        assert regex.sons[0].accepts(["a"])
+        assert not regex.sons[0].accepts(["a", "b"])
+
+    def test_accepts_independent_of_returned_enfa(self):
+        regex = Regex("a")
+        enfa = regex.to_epsilon_nfa()
+        enfa.add_final_state(list(enfa.start_states)[0])
+        assert not regex.accepts([])
+        assert regex.accepts(["a"])
+
+    def test_empty_parentheses(self):
+        assert not Regex("()").accepts([])
+        assert not Regex("( )").accepts([])
+        assert not Regex("a ()").accepts(["a"])
+        assert Regex("a|()").accepts(["a"])
+        assert Regex("(())*").accepts([])
+
+    def test_repr_parses_back(self):
+        for regex_str in ["\\(", "\\)", "\\|", "\\+", "\\*", "\\.", "\\$",
+                          "\\ ", "\\\\", "\\epsilon", "", "a|", "a ()*",
+                          "a\\(b (c\\ |\\* d)*", "$ | epsilon"]:
+            regex = Regex(regex_str)
+            regex_str = str(regex)
+            assert str(Regex(regex_str)) == regex_str
+        assert Regex(str(Regex("\\("))).accepts(["("])
+        assert Regex(str(Regex("\\$"))).accepts(["$"])
+        assert not Regex(str(Regex("\\$"))).accepts([])
+        assert Regex(str(Regex("\\ "))).accepts([" "])
+        assert not Regex(str(Regex(""))).accepts(["Empty"])
+        assert not Regex(str(Regex("a|"))).accepts(["Empty"])
+
+    def test_to_cfg_start_symbol_collision(self):
+        cfg = Regex("a b").to_cfg("A0")
+        assert cfg.contains(["a", "b"])
+        assert not cfg.contains(["a"])
+        assert not cfg.contains(["a", "b", "b"])
+        cfg = Regex("(a|b)* c").to_cfg("A1")
+        assert cfg.contains(["a", "b", "c"])
+        assert not cfg.contains(["a", "b"])
+
+    def test_escape_inside_symbol(self):
+        regex = Regex("a\\(b c\\\\d e\\|")
+        assert regex.accepts(["a(b", "c\\d", "e|"])
+        assert not regex.accepts(["a\\(b", "c\\\\d", "e\\|"])
+        assert Regex("\\*").accepts(["*"])
+        assert Regex("\\\\").accepts(["\\"])
+
+    def test_long_regex(self):
+        regex = Regex(" ".join(["a"] * 2000))
+        assert regex.accepts(["a"] * 2000)
+        assert not regex.accepts(["a"] * 1999)
+        regex = Regex("|".join(str(i) for i in range(2000)))
+        assert regex.accepts(["1999"])
+        assert not regex.accepts(["2000"])
+        regex = Regex(".".join(["(a|b)*"] * 300) + " c")
+        assert regex.accepts(["b", "a", "c"])

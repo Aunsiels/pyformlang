@@ -3,6 +3,7 @@
 from pyformlang import pda
 from pyformlang.cfg import Production, Variable, Terminal, CFG, Epsilon
 from pyformlang.cfg.cyk_table import DerivationDoesNotExist
+from pyformlang.cfg.parse_tree import ParseTree
 from pyformlang.cfg.pda_object_creator import PDAObjectCreator
 from pyformlang.finite_automaton import DeterministicFiniteAutomaton
 from pyformlang.finite_automaton import State
@@ -923,6 +924,151 @@ class TestCFG:
         ]:
             assert not cfg.contains(invalid)
             assert not suffix_cfg.contains(invalid)
+
+    def test_intersection_after_dfa_change(self):
+        # Indices of a previous conversion must not be reused
+        cfg = CFG.from_text("S -> a S | b")
+        dfa = DeterministicFiniteAutomaton()
+        dfa.add_start_state(1)
+        dfa.add_final_state(2)
+        dfa.add_transition(1, "a", 1)
+        dfa.add_transition(1, "b", 2)
+        assert cfg.intersection(dfa).contains(["a", "b"])
+        dfa.add_transition(2, "a", 0)
+        assert cfg.intersection(dfa).contains(["a", "b"])
+        assert cfg.intersection(dfa).contains(["a", "a", "b"])
+        assert not cfg.intersection(dfa).contains(["a", "b", "a"])
+
+    def test_prefix_language_start_on_right(self):
+        cfg = CFG.from_text("S -> a S b | c")
+        prefix = cfg.get_prefix_language()
+        assert prefix.contains(["a", "c", "b"])
+        assert prefix.contains(["a", "a"])
+        assert prefix.contains([])
+        assert not prefix.contains(["a", "b"])
+        assert not prefix.contains(["c", "b"])
+        suffix = cfg.get_suffix_language()
+        assert suffix.contains(["c", "b"])
+        assert suffix.contains(["b", "b"])
+        assert not suffix.contains(["a", "b"])
+        assert not suffix.contains(["a", "c"])
+
+    def test_infix_language(self):
+        cfg = CFG.from_text("S -> a S b | c")
+        for infix in [cfg.get_prefix_language().get_suffix_language(),
+                      cfg.get_suffix_language().get_prefix_language()]:
+            assert infix.contains(["a", "c", "b"])
+            assert infix.contains(["a", "a"])
+            assert infix.contains(["b"])
+            assert not infix.contains(["a", "b"])
+            assert not infix.contains(["a", "a", "b"])
+            assert not infix.contains(["a", "b", "b"])
+
+    def test_union_with_non_string_variables(self):
+        cfg = CFG.from_text("S -> a S b | c")
+        other = CFG.from_text("S -> d")
+        dfa = DeterministicFiniteAutomaton()
+        dfa.add_start_state(0)
+        dfa.add_final_state(0)
+        dfa.add_transition(0, "a", 0)
+        dfa.add_transition(0, "b", 0)
+        dfa.add_transition(0, "c", 0)
+        for grammar in [cfg.intersection(dfa), cfg.to_pda().to_cfg(),
+                        cfg.get_prefix_language()]:
+            union = grammar.union(other)
+            assert union.contains(["a", "c", "b"])
+            assert union.contains(["d"])
+            concatenation = grammar.concatenate(other)
+            assert concatenation.contains(["c", "d"])
+            assert grammar.get_closure().contains(["c", "c"])
+            assert grammar.get_positive_closure().contains(["c"])
+
+    def test_operations_on_empty_language(self):
+        cfg = CFG.from_text("S -> a")
+        other = CFG.from_text("S -> b")
+        dfa = DeterministicFiniteAutomaton()
+        dfa.add_start_state(0)
+        empty_intersection = cfg.intersection(dfa)
+        empty_prefix = CFG.from_text("S -> S a").get_prefix_language()
+        for empty in [empty_intersection, empty_prefix, CFG()]:
+            assert empty.is_empty()
+            assert empty.union(other).contains(["b"])
+            assert other.union(empty).contains(["b"])
+            assert not other.concatenate(empty).contains(["b"])
+            assert empty.get_closure().contains([])
+            assert not empty.to_pda().to_cfg().contains(["a"])
+
+    def test_normal_form_unit_self_loop(self):
+        cfg = CFG.from_text("S -> S | a")
+        assert cfg.to_normal_form().is_normal_form()
+        assert list(cfg.get_words(3)) == [[Terminal("a")]]
+        cfg = CFG.from_text("S -> A b\nA -> A | a")
+        assert cfg.to_normal_form().is_normal_form()
+        assert list(cfg.get_words(3)) == [[Terminal("a"), Terminal("b")]]
+
+    def test_derivations_general_tree(self):
+        # Trees which are not in CNF (e.g. from the LL(1) parser)
+        var_s = Variable("S")
+        var_a = Variable("A")
+        var_b = Variable("B")
+        ter_a = Terminal("a")
+        ter_b = Terminal("b")
+        ter_c = Terminal("c")
+        tree = ParseTree(var_s)
+        tree.sons = [ParseTree(var_a), ParseTree(ter_b), ParseTree(ter_c)]
+        tree.sons[0].sons = [ParseTree(ter_a)]
+        assert tree.get_rightmost_derivation() == \
+            [[var_s], [var_a, ter_b, ter_c], [ter_a, ter_b, ter_c]]
+        assert tree.get_leftmost_derivation() == \
+            [[var_s], [var_a, ter_b, ter_c], [ter_a, ter_b, ter_c]]
+        tree = ParseTree(var_s)
+        tree.sons = [ParseTree(var_b), ParseTree(var_a)]
+        tree.sons[1].sons = [ParseTree(ter_a)]
+        assert tree.get_leftmost_derivation() == \
+            [[var_s], [var_b, var_a], [var_a], [ter_a]]
+        assert tree.get_rightmost_derivation() == \
+            [[var_s], [var_b, var_a], [var_b, ter_a], [ter_a]]
+
+    def test_to_pda_keeps_terminal_values(self):
+        var_s = Variable("S")
+        cfg = CFG(start_symbol=var_s,
+                  productions={Production(var_s,
+                                          [Terminal(1), Terminal(2)])})
+        assert cfg.to_pda().to_cfg().contains([1, 2])
+
+    def test_normal_form_name_collisions(self):
+        var_s = Variable("S")
+        cfg = CFG(start_symbol=var_s,
+                  productions={Production(var_s,
+                                          [Terminal(1), Terminal("1")])})
+        assert cfg.contains([1, "1"])
+        assert not cfg.contains([1, 1])
+        assert not cfg.contains(["1", "1"])
+        cfg = CFG.from_text('S -> a b | "VAR:a#CNF#" "VAR:a#CNF#"\n'
+                            '"VAR:a#CNF#" -> b')
+        assert cfg.contains(["a", "b"])
+        assert cfg.contains(["b", "b"])
+        assert not cfg.contains(["a", "a"])
+        assert not cfg.contains(["b", "a"])
+
+    def test_text_epsilon_like_terminals(self):
+        var_s = Variable("S")
+        cfg = CFG(start_symbol=var_s,
+                  productions={Production(var_s,
+                                          [Terminal("a"), Terminal("$")])})
+        new_cfg = CFG.from_text(cfg.to_text())
+        assert new_cfg.productions == cfg.productions
+        cfg = CFG.from_text('S -> a "TER:$" | b $')
+        assert cfg.contains(["a", "$"])
+        assert cfg.contains(["b"])
+
+    def test_productions_from_generator(self):
+        var_s = Variable("S")
+        productions = (production for production in
+                       [Production(var_s, [Terminal("a")])])
+        cfg = CFG(start_symbol=var_s, productions=productions)
+        assert cfg.contains(["a"])
+        assert len(cfg.productions) == 1
 
 
 def get_example_text_duplicate():

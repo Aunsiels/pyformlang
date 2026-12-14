@@ -341,6 +341,88 @@ class TestDeterministicFiniteAutomaton:
         assert dfa_suffix.accepts([])
         assert not dfa_suffix.accepts(["e"])
 
+    def test_equivalence_with_dead_state(self):
+        """ A reachable state leading to no final state changes nothing """
+        dfa0 = DeterministicFiniteAutomaton()
+        dfa0.add_transitions([(0, "a", 1), (0, "b", 2), (2, "a", 2)])
+        dfa0.add_start_state(0)
+        dfa0.add_final_state(1)
+        dfa1 = DeterministicFiniteAutomaton()
+        dfa1.add_transition(0, "a", 1)
+        dfa1.add_start_state(0)
+        dfa1.add_final_state(1)
+        assert dfa0.is_equivalent_to(dfa1)
+        assert dfa1.is_equivalent_to(dfa0)
+        assert len(dfa0.minimize().states) == 2
+
+    def test_equivalence_empty_languages(self):
+        dfa0 = DeterministicFiniteAutomaton()
+        dfa0.add_transition(0, "a", 0)
+        dfa0.add_start_state(0)
+        dfa0.add_final_state(1)  # Not reachable
+        dfa1 = DeterministicFiniteAutomaton()
+        dfa1.add_start_state(0)
+        assert dfa0.is_equivalent_to(dfa1)
+        dfa1.add_final_state(0)
+        assert not dfa0.is_equivalent_to(dfa1)
+
+    def test_equivalence_symbols_of_different_types(self):
+        dfa = DeterministicFiniteAutomaton()
+        dfa.add_transitions([(0, 1, 1), (0, "a", 1)])
+        dfa.add_start_state(0)
+        dfa.add_final_state(1)
+        assert dfa.is_equivalent_to(dfa.copy())
+
+    def test_minimize_state_names(self):
+        """ The group of states {0, 1} differs from the state "0;1" """
+        dfa = DeterministicFiniteAutomaton()
+        dfa.add_transitions([("s", "a", 0), ("s", "b", 1), ("s", "c", "0;1"),
+                             (0, "a", 0), (1, "a", 1), ("0;1", "a", 0)])
+        dfa.add_start_state("s")
+        dfa.add_final_state(0)
+        dfa.add_final_state(1)
+        minimal = dfa.minimize()
+        assert not minimal.accepts(["c"])
+        assert minimal.accepts(["c", "a"])
+        assert len(minimal.states) == 3
+
+    def test_complement_without_start_state(self):
+        dfa = DeterministicFiniteAutomaton()
+        dfa.add_transition(0, "a", 1)
+        dfa.add_final_state(1)
+        complement = dfa.get_complement()
+        assert complement.accepts([])
+        assert complement.accepts(["a"])
+        dfa_a_star = DeterministicFiniteAutomaton()
+        dfa_a_star.add_transition(0, "a", 0)
+        dfa_a_star.add_start_state(0)
+        dfa_a_star.add_final_state(0)
+        assert (dfa_a_star - dfa).accepts(["a", "a"])
+
+    def test_start_states_is_a_set(self):
+        dfa = DeterministicFiniteAutomaton()
+        assert dfa.start_states == set()
+        dfa.add_start_state(0)
+        dfa.remove_start_state(0)
+        assert dfa.start_states == set()
+
+    def test_accepts_ignores_epsilon(self):
+        dfa = DeterministicFiniteAutomaton()
+        dfa.add_transition(0, "a", 1)
+        dfa.add_start_state(0)
+        dfa.add_final_state(1)
+        assert dfa.accepts(["epsilon", "a", Epsilon()])
+
+    def test_copy_and_minimize_keep_symbols(self):
+        dfa = DeterministicFiniteAutomaton()
+        dfa.add_transition(0, "a", 0)
+        dfa.add_start_state(0)
+        dfa.add_final_state(0)
+        dfa.add_symbol("b")
+        for automaton in [dfa.copy(), dfa.minimize()]:
+            assert automaton.symbols == {Symbol("a"), Symbol("b")}
+            assert automaton.get_complement().accepts(["b"])
+
 
 def get_example0():
     """ Gives a dfa """

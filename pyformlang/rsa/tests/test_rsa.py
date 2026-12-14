@@ -1,4 +1,7 @@
 """ Tests for RSA """
+import re
+
+from pyformlang.finite_automaton import EpsilonNFA
 from pyformlang.finite_automaton.symbol import Symbol
 from pyformlang.regular_expression import Regex
 
@@ -70,3 +73,46 @@ class TestRSA:
 
         dfa_v = Regex("c S d | c d").to_epsilon_nfa().minimize()
         assert rsa1_g2.get_box_by_nonterminal("V") == Box(dfa_v, "V")
+
+    def test_from_ebnf_empty_alternative(self):
+        """ An empty alternative is the empty word """
+        rsa_empty = RecursiveAutomaton.from_ebnf("S -> a S b |")
+        rsa_epsilon = RecursiveAutomaton.from_ebnf("S -> a S b | epsilon")
+        assert rsa_empty == rsa_epsilon
+        dfa = Regex("a S b | $").to_epsilon_nfa().minimize()
+        assert rsa_empty.get_box_by_nonterminal("S") == Box(dfa, "S")
+        rsa_nested = RecursiveAutomaton.from_ebnf("S -> (a | ) b")
+        dfa = Regex("(a | $) b").to_epsilon_nfa().minimize()
+        assert rsa_nested.get_box_by_nonterminal("S") == Box(dfa, "S")
+
+    def test_to_dot_non_string_states(self):
+        """ Boxes with states which are not strings """
+        box = Box(Regex("a b").to_epsilon_nfa(), "S")
+        dot = RecursiveAutomaton(box, set()).to_dot()
+        assert '[label = "a"]' in dot
+        assert '[label = "b"]' in dot
+
+    def test_to_dot_quotes_in_states(self):
+        """ States containing quotes """
+        enfa = EpsilonNFA()
+        enfa.add_start_state('q"0')
+        enfa.add_final_state("q'1")
+        enfa.add_transition('q"0', "a", "q'1")
+        dot = RecursiveAutomaton(Box(enfa, "S"), set()).to_dot()
+        assert '"S_q0" -> "S_q1" [label = "a"]' in dot
+
+    def test_to_dot_distinct_nodes(self):
+        """ Two boxes do not share their nodes """
+        rsa = RecursiveAutomaton.from_ebnf("S -> a V\nV -> b")
+        nodes = {}
+        for subgraph in rsa.to_dot().split("subgraph cluster_")[1:]:
+            name = subgraph[0]
+            nodes[name] = set(re.findall(r'^"([^"]*)" \[label', subgraph,
+                                         re.MULTILINE))
+            for source, target in re.findall(r'^"([^"]*)" -> "([^"]*)"',
+                                             subgraph, re.MULTILINE):
+                assert source in nodes[name]
+                assert target in nodes[name]
+        assert len(nodes["S"]) == 3
+        assert len(nodes["V"]) == 2
+        assert not nodes["S"] & nodes["V"]

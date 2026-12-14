@@ -7,7 +7,8 @@ from typing import AbstractSet, Iterable, Any
 import numpy as np
 
 # pylint: disable=cyclic-import
-from .epsilon_nfa import to_single_state
+from .epsilon import Epsilon
+from .epsilon_nfa import SubsetNames
 from .finite_automaton import to_state, to_symbol
 from .hopcroft_processing_list import HopcroftProcessingList
 # pylint: disable=cyclic-import
@@ -114,7 +115,7 @@ class DeterministicFiniteAutomaton(NondeterministicFiniteAutomaton):
         if start_state is not None:
             self._start_state = {start_state}
         else:
-            self._start_state = {}
+            self._start_state = set()
         if start_state is not None:
             self._states.add(start_state)
 
@@ -166,7 +167,7 @@ class DeterministicFiniteAutomaton(NondeterministicFiniteAutomaton):
         """
         state = to_state(state)
         if {state} == self._start_state:
-            self._start_state = {}
+            self._start_state = set()
             return 1
         return 0
 
@@ -199,6 +200,8 @@ class DeterministicFiniteAutomaton(NondeterministicFiniteAutomaton):
         if self._start_state:
             current_state = list(self._start_state)[0]
         for symbol in word:
+            if symbol == Epsilon():
+                continue
             if current_state is None:
                 return False
             current_state = self._transition_function(current_state, symbol)
@@ -269,6 +272,10 @@ class DeterministicFiniteAutomaton(NondeterministicFiniteAutomaton):
 
         """
         dfa = DeterministicFiniteAutomaton()
+        # pylint: disable=protected-access
+        dfa._states.update(self._states)
+        for symbol in self._input_symbols:
+            dfa.add_symbol(symbol)
         if self._start_state:
             dfa.add_start_state(list(self._start_state)[0])
         for final in self._final_states:
@@ -320,38 +327,43 @@ class DeterministicFiniteAutomaton(NondeterministicFiniteAutomaton):
         True
 
         """
-        if not self._start_state or not self._final_states:
+        # Keep the states that are reachable and lead to a final state. The
+        # minimal DFA then has no dead state, which makes it unique.
+        states = self._get_reachable_states().intersection(
+            self._get_states_leading_to_final())
+        if not self._start_state or self.start_state not in states:
             res = DeterministicFiniteAutomaton()
             res.add_start_state(State("Empty"))
+            for symbol in self._input_symbols:
+                res.add_symbol(symbol)
             return res
-        # Remove unreachable
-        reachables = self._get_reachable_states()
-        states = self._states.intersection(reachables)
         # Group the equivalent states
         partition = self._get_partition()
         groups = partition.get_groups()
         # Create a state for this
+        names = SubsetNames()
         to_new_states = {}
         for group in groups:
-            new_state = to_single_state(group)
+            group = frozenset(state for state in group if state in states)
+            if not group:
+                continue
+            new_state = names.get(group)
             for state in group:
                 to_new_states[state] = new_state
         # Build the DFA
         dfa = DeterministicFiniteAutomaton()
-        for state in self._start_state:
-            dfa.add_start_state(to_new_states[state])
+        for symbol in self._input_symbols:
+            dfa.add_symbol(symbol)
+        dfa.add_start_state(to_new_states[self.start_state])
         for state in states:
             if state in self._final_states:
                 dfa.add_final_state(to_new_states[state])
-            done = set()
-            new_state = to_new_states[state]
-            for symbol in self._input_symbols:
-                for next_node in self._transition_function(state, symbol):
-                    if next_node in states:
-                        next_node = to_new_states[next_node]
-                        if (next_node, symbol) not in done:
-                            dfa.add_transition(new_state, symbol, next_node)
-                            done.add((next_node, symbol))
+            # Equivalent states have equivalent transitions, so adding the
+            # same transition twice is fine
+            for symbol, next_node in self._transition_function(state):
+                if next_node in states:
+                    dfa.add_transition(to_new_states[state], symbol,
+                                       to_new_states[next_node])
         return dfa
 
     def _get_partition(self):
@@ -440,25 +452,17 @@ class DeterministicFiniteAutomaton(NondeterministicFiniteAutomaton):
         matches = {self_minimal.start_state: other_minimal.start_state}
         while to_process:
             current_self, current_other = to_process.pop()
-            if (self_minimal.is_final_state(current_self)
-                    and not other_minimal.is_final_state(current_other)) or \
-                    (not self_minimal.is_final_state(current_self)
-                     and other_minimal.is_final_state(current_other)):
+            if self_minimal.is_final_state(current_self) != \
+                    other_minimal.is_final_state(current_other):
                 return False
-            next_self = self_minimal(current_self)
-            next_other = other_minimal(current_other)
-            if len(next_self) != len(next_other):
+            # Compare the transitions symbol by symbol. Symbols are not
+            # sorted, as they may have values of different types.
+            next_self = dict(self_minimal(current_self))
+            next_other = dict(other_minimal(current_other))
+            if next_self.keys() != next_other.keys():
                 return False
-            if len(next_self) == 0:
-                continue
-            for next_temp, other_temp in zip(sorted(list(next_self),
-                                                    key=lambda x: x[0].value),
-                                             sorted(list(next_other),
-                                                    key=lambda x: x[0].value)):
-                next_symbol_self, next_state_self = next_temp
-                next_symbol_other, next_state_other = other_temp
-                if next_symbol_other != next_symbol_self:
-                    return False
+            for symbol, next_state_self in next_self.items():
+                next_state_other = next_other[symbol]
                 if next_state_self in matches:
                     if matches[next_state_self] != next_state_other:
                         return False

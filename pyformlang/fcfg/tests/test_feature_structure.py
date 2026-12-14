@@ -193,3 +193,62 @@ class TestFeatureStructure:
         assert "AGREEMENT.PERSON" in representation
         assert "SUBJECT.AGREEMENT.NUMBER" in representation
         assert "SUBJECT.AGREEMENT.PERSON" in representation
+
+    def test_unify_atomic_with_complex(self):
+        """ An atomic value is not compatible with a complex structure """
+        fs1 = FeatureStructure("sg")
+        fs2 = FeatureStructure.from_text("NUMBER=sg")
+        with pytest.raises(FeatureStructuresNotCompatibleException):
+            fs1.unify(fs2)
+        with pytest.raises(FeatureStructuresNotCompatibleException):
+            fs2.unify(FeatureStructure("sg"))
+        fs3 = FeatureStructure.from_text("A=sg")
+        with pytest.raises(FeatureStructuresNotCompatibleException):
+            fs3.unify(FeatureStructure.from_text("A=[NUMBER=sg]"))
+
+    def test_unify_failure_leaves_structures_unchanged(self):
+        """ A failed unification does not modify the structures """
+        fs1 = FeatureStructure.from_text("a=1, b=2")
+        fs2 = FeatureStructure.from_text("c=5, b=3")
+        with pytest.raises(FeatureStructuresNotCompatibleException):
+            fs1.unify(fs2)
+        assert fs1.get_feature_by_path(["b"]).value == "2"
+        assert fs2.get_feature_by_path(["b"]).value == "3"
+        assert fs2.get_feature_by_path(["c"]).value == "5"
+        with pytest.raises(PathDoesNotExistsException):
+            fs1.get_feature_by_path(["c"])
+        fs1.unify(FeatureStructure.from_text("c=4"))
+        assert fs1.get_feature_by_path(["c"]).value == "4"
+
+    def test_unify_cyclic(self):
+        """ Unifications giving cyclic structures """
+        fs1 = FeatureStructure.from_text("a=?x, b=?x")
+        fs2 = FeatureStructure.from_text("a=?y, b=[c=?y]")
+        fs1.unify(fs2)
+        node = fs1.get_feature_by_path(["a"]).get_dereferenced()
+        assert fs1.get_feature_by_path(["b", "c", "c"]).get_dereferenced() \
+            is node
+
+    def test_copy_cyclic(self):
+        """ Copy of a cyclic structure """
+        feature_structure = FeatureStructure.from_text("f=(1)[g=(1)]")
+        copy = feature_structure.copy()
+        node = copy.get_feature_by_path(["f"]).get_dereferenced()
+        assert copy.get_feature_by_path(["f", "g", "g"]).get_dereferenced() \
+            is node
+        assert node is not \
+            feature_structure.get_feature_by_path(["f"]).get_dereferenced()
+
+    def test_subsumes_structure_sharing(self):
+        """ Subsumption takes into account the structure sharing """
+        shared = FeatureStructure.from_text("a=?x, b=?x")
+        not_shared = FeatureStructure.from_text("a=?x, b=?y")
+        assert not shared.subsumes(not_shared)
+        assert not_shared.subsumes(shared)
+        assert shared.subsumes(shared.copy())
+
+    def test_from_text_space_after_bracket(self):
+        """ Spaces after a closing bracket """
+        feature_structure = FeatureStructure.from_text("a=[b=c] , d=e")
+        assert feature_structure.get_feature_by_path(["a", "b"]).value == "c"
+        assert feature_structure.get_feature_by_path(["d"]).value == "e"

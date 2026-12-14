@@ -146,33 +146,16 @@ class LLOneParser:
         first_set = self.get_first_set()
         follow_set = self.get_follow_set()
         nullables = self._cfg.get_nullable_symbols()
-        nullable_productions = []
-        non_nullable_productions = []
-        for production in self._cfg.productions:
-            if all(x in nullables for x in production.body):
-                nullable_productions.append(production)
-            else:
-                non_nullable_productions.append(production)
         llone_parsing_table = {}
-        for production in nullable_productions:
-            if production.head not in llone_parsing_table:
-                llone_parsing_table[production.head] = {}
-            for first in follow_set.get(production.head, set()):
-                if first not in llone_parsing_table[production.head]:
-                    llone_parsing_table[production.head][first] = []
-                llone_parsing_table[production.head][first].append(
-                    production
-                )
-        for production in non_nullable_productions:
-            if production.head not in llone_parsing_table:
-                llone_parsing_table[production.head] = {}
-            for first in self._get_first_set_production(production,
-                                                        first_set):
-                if first not in llone_parsing_table[production.head]:
-                    llone_parsing_table[production.head][first] = []
-                llone_parsing_table[production.head][first].append(
-                    production
-                )
+        for production in self._cfg.productions:
+            lookaheads = self._get_first_set_production(production,
+                                                        first_set)
+            lookaheads = lookaheads - {Epsilon()}
+            if all(x in nullables for x in production.body):
+                lookaheads |= follow_set.get(production.head, set())
+            row = llone_parsing_table.setdefault(production.head, {})
+            for lookahead in lookaheads:
+                row.setdefault(lookahead, []).append(production)
         return llone_parsing_table
 
     def is_llone_parsable(self):
@@ -218,8 +201,10 @@ class LLOneParser:
         stack = ["$", parse_tree]
         while stack:
             current = stack.pop()
-            if current == "$" and word[-1] == "$":
-                return parse_tree
+            if current == "$":
+                if word[-1] == "$":
+                    return parse_tree
+                raise NotParsableException
             if current.value == word[-1]:
                 word.pop()
             else:

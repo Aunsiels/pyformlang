@@ -69,9 +69,18 @@ class FCFG(CFG):
         for production in self.productions:
             if production.head == next_var:
                 new_state = State(production, (end_idx, end_idx, 0),
-                                  production.features, ParseTree(production.head))
+                                  production.features,
+                                  ParseTree(production.head))
                 if processed.add(end_idx, new_state):
                     chart[end_idx].append(new_state)
+        # The variable may already have been completed on the empty span: it
+        # will not be completed again, so we move forward now (Aycock and
+        # Horspool)
+        for other_state in list(processed.generator(end_idx)):
+            if not other_state.is_incomplete() and \
+                    other_state.positions[0] == end_idx and \
+                    other_state.production.head == next_var:
+                _complete(other_state, state, chart, processed)
 
     def contains(self, word: Iterable[Union[Terminal, str]]) -> bool:
         """ Gives the membership of a word to the grammar
@@ -116,26 +125,26 @@ class FCFG(CFG):
         chart = [[] for _ in range(len(word) + 1)]
         # Processed[i] contains all production rule that are currently working until i.
         processed = StateProcessed(len(word) + 1)
-        gamma = Variable("Gamma")
+        # The head of the dummy rule is a fresh object, so it cannot be
+        # equal to a variable of the grammar
+        gamma = Variable(object())
         dummy_rule = FeatureProduction(gamma, [self.start_symbol], FeatureStructure(), [FeatureStructure()])
         # State = (rule, [begin, end, dot position, diag)
         first_state = State(dummy_rule, (0, 0, 0), dummy_rule.features, ParseTree("BEGIN"))
         chart[0].append(first_state)
         processed.add(0, first_state)
-        for i in range(len(chart) - 1):
-            while chart[i]:
-                state = chart[i].pop()
+        # The last position is processed like the others, as nullable
+        # variables can be predicted and completed there
+        for i, states in enumerate(chart):
+            while states:
+                state = states.pop()
                 if state.is_incomplete() and state.next_is_variable():
                     self.__predictor(state, chart, processed)
                 elif state.is_incomplete():
-                    if state.next_is_word(word[i]):
+                    if i < len(word) and state.next_is_word(word[i]):
                         _scanner(state, chart, processed)
                 else:
                     _completer(state, chart, processed)
-        while chart[len(chart) - 1]:
-            state = chart[len(chart) - 1].pop()
-            if not state.is_incomplete():
-                _completer(state, chart, processed)
         for state in processed.generator(len(word)):
             if state.positions[0] == 0 and not state.is_incomplete() and state.production.head == self.start_symbol:
                 return state
@@ -144,7 +153,12 @@ class FCFG(CFG):
     @classmethod
     def _read_line(cls, line, productions, terminals, variables):
         structure_variables = {}
-        head_s, body_s = line.split("->")
+        # The conditions can contain "->" and spaces
+        arrow_position = _find_outside_brackets(line, "->")
+        if arrow_position == -1:
+            raise ValueError(f"Invalid rule definition: {line}")
+        head_s = line[:arrow_position]
+        body_s = line[arrow_position + 2:]
         head_text = head_s.strip()
         if is_special_text(head_text):
             head_text = head_text[5:-1]
@@ -152,10 +166,10 @@ class FCFG(CFG):
         head_fs = FeatureStructure.from_text(head_conditions, structure_variables)
         head = Variable(head_text)
         variables.add(head)
-        all_body_fs = []
-        for sub_body in body_s.split("|"):
+        for sub_body in _split_outside_brackets(body_s, "|"):
             body = []
-            for body_component in sub_body.split():
+            all_body_fs = []
+            for body_component in _split_outside_brackets(sub_body):
                 if is_special_text(body_component):
                     type_component = body_component[1:4]
                     body_component = body_component[5:-1]
@@ -188,13 +202,63 @@ def _split_text_conditions(head_text):
     return head_text[:idx], head_text[idx+1:-1]
 
 
+def _find_outside_brackets(text, pattern):
+    """ Gives the position of the first occurrence of pattern which is not \
+    between brackets, or -1 """
+    depth = 0
+    for position, char in enumerate(text):
+        if depth == 0 and text.startswith(pattern, position):
+            return position
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+    return -1
+
+
+def _split_outside_brackets(text, separator=None):
+    """ Splits a text on a separator (whitespaces by default) which is not \
+    between brackets """
+    parts = []
+    current_part = []
+    depth = 0
+    for char in text:
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+        if separator is None:
+            is_separator = char.isspace()
+        else:
+            is_separator = char == separator
+        if depth == 0 and is_separator:
+            parts.append("".join(current_part))
+            current_part = []
+        else:
+            current_part.append(char)
+    parts.append("".join(current_part))
+    if separator is None:
+        return [part for part in parts if part]
+    return parts
+
+
+def _extend_parse_tree(parse_tree, son):
+    """ Gives a copy of a parse tree with a new last son. The parse trees \
+    are shared between states, so they must not be modified. """
+    new_parse_tree = ParseTree(parse_tree.value)
+    new_parse_tree.sons = parse_tree.sons + [son]
+    return new_parse_tree
+
+
 def _scanner(state, chart, processed):
     # We have an incomplete state and the next token is the word given as input
     # We move the end token and the dot token by one.
     end_idx = state.positions[1]
-    state.parse_tree.sons.append(ParseTree(state.production.body[state.positions[2]]))
+    parse_tree = _extend_parse_tree(
+        state.parse_tree,
+        ParseTree(state.production.body[state.positions[2]]))
     new_state = State(state.production, (state.positions[0], end_idx + 1, state.positions[2] + 1),
-                      state.feature_stucture, state.parse_tree)
+                      state.feature_stucture, parse_tree)
     if processed.add(end_idx + 1, new_state):
         chart[end_idx + 1].append(new_state)
 
@@ -203,21 +267,29 @@ def _completer(state, chart, processed):
     # We have a complete state. We must check if it helps to move another state forward.
     begin_idx = state.positions[0]
     head = state.production.head
-    for next_state in processed.generator(begin_idx):
+    # We iterate over a copy, as states are added at begin_idx when the
+    # complete state is empty
+    for next_state in list(processed.generator(begin_idx)):
         # next_state[1][1] == begin_idx always true
         if next_state.is_incomplete() and next_state.production.body[next_state.positions[2]] == head:
-            try:
-                copy_left = state.feature_stucture.copy()
-                copy_left = copy_left.get_feature_by_path(["head"])
-                copy_right = next_state.feature_stucture.copy()
-                copy_right_considered = copy_right.get_feature_by_path([str(next_state.positions[2])])
-                copy_right_considered.unify(copy_left)
-            except FeatureStructuresNotCompatibleException:
-                continue
-            parse_tree = next_state.parse_tree
-            parse_tree.sons.append(state.parse_tree)
-            new_state = State(next_state.production,
-                              (next_state.positions[0], state.positions[1], next_state.positions[2] + 1),
-                              copy_right, parse_tree)
-            if processed.add(state.positions[1], new_state):
-                chart[state.positions[1]].append(new_state)
+            _complete(state, next_state, chart, processed)
+
+
+def _complete(state, next_state, chart, processed):
+    """ Moves next_state forward using the complete state """
+    try:
+        copy_left = state.feature_stucture.copy()
+        copy_left = copy_left.get_feature_by_path(["head"])
+        copy_right = next_state.feature_stucture.copy()
+        copy_right_considered = copy_right.get_feature_by_path(
+            [str(next_state.positions[2])])
+        copy_right_considered.unify(copy_left)
+    except FeatureStructuresNotCompatibleException:
+        return
+    parse_tree = _extend_parse_tree(next_state.parse_tree, state.parse_tree)
+    new_state = State(next_state.production,
+                      (next_state.positions[0], state.positions[1],
+                       next_state.positions[2] + 1),
+                      copy_right, parse_tree)
+    if processed.add(state.positions[1], new_state):
+        chart[state.positions[1]].append(new_state)

@@ -210,3 +210,107 @@ class TestFCFG:
         with pytest.raises(NotParsableException):
             fcfg.get_parse_tree(["these", "flight", "serves"])
         assert "Det" in str(parse_tree)
+
+    def test_contains_epsilon(self):
+        """ Grammars with epsilon productions """
+        assert FCFG.from_text("S -> epsilon").contains([])
+        assert FCFG.from_text("S -> a X\nX -> epsilon").contains(["a"])
+        fcfg = FCFG.from_text("S -> X T\nT -> X b\nX -> epsilon")
+        assert fcfg.contains(["b"])
+        assert not fcfg.contains([])
+        fcfg = FCFG.from_text("""
+            S -> A[N=?n] B[N=?n] c
+            A[N=sg] -> epsilon
+            B[N=sg] -> epsilon
+            B[N=pl] -> b""")
+        assert fcfg.contains(["c"])
+        assert not fcfg.contains(["b", "c"])
+
+    def test_contains_structure_sharing(self):
+        """ A more general state must not be discarded """
+        fcfg = FCFG.from_text("""
+            S -> X[a=?p,b=?q] Y[a=?p,b=?q]
+            X[a=?x,b=?x] -> t
+            X[a=?x,b=?y] -> Z
+            Z -> t
+            Y[a=sg,b=pl] -> y""")
+        assert fcfg.contains(["t", "y"])
+
+    def test_contains_cyclic(self):
+        """ Unifications giving cyclic structures """
+        fcfg = FCFG.from_text("S -> X[a=?y,b=?y]\nX[a=?x,b=[c=?x]] -> t")
+        assert fcfg.contains(["t"])
+
+    def test_from_text_alternatives_features(self):
+        """ Each alternative has its own features """
+        fcfg = FCFG.from_text("S -> A[x=1] | B\nA[x=1] -> a\nB[x=2] -> b")
+        assert fcfg.contains(["a"])
+        assert fcfg.contains(["b"])
+        fcfg = FCFG.from_text("S -> A[x=1] | A\nA[x=2] -> a")
+        assert fcfg.contains(["a"])
+
+    def test_productions_differing_by_features(self):
+        """ Productions which only differ by their features are kept """
+        fcfg = FCFG.from_text("""
+            S -> D[n=?a] N[n=?a]
+            D[n=pl] -> these
+            N[n=sg] -> sheep
+            N[n=pl] -> sheep""")
+        assert len(fcfg.productions) == 4
+        assert fcfg.contains(["these", "sheep"])
+        prod_sg = FeatureProduction(Variable("N"), [Terminal("sheep")],
+                                    FeatureStructure.from_text("n=sg"),
+                                    [FeatureStructure()])
+        prod_pl = FeatureProduction(Variable("N"), [Terminal("sheep")],
+                                    FeatureStructure.from_text("n=pl"),
+                                    [FeatureStructure()])
+        prod_sg2 = FeatureProduction(Variable("N"), [Terminal("sheep")],
+                                     FeatureStructure.from_text("n=sg"),
+                                     [FeatureStructure()])
+        assert prod_sg != prod_pl
+        assert prod_sg == prod_sg2
+        assert hash(prod_sg) == hash(prod_sg2)
+
+    def test_parse_tree_not_shared(self):
+        """ Parse trees are not modified by other states """
+        fcfg = FCFG.from_text("S -> X Y\nX -> a\nX -> a a\nY -> a")
+        parse_tree = fcfg.get_parse_tree(["a", "a"])
+        assert len(parse_tree.sons) == 2
+        assert _get_leaves(parse_tree) == ["a", "a"]
+        fcfg = FCFG.from_text("S -> S b\nS -> b a")
+        parse_tree = fcfg.get_parse_tree(["b", "a", "b"])
+        assert parse_tree not in parse_tree.sons
+        assert _get_leaves(parse_tree) == ["b", "a", "b"]
+
+    def test_variable_named_gamma(self):
+        """ A variable can have the name of the internal dummy variable """
+        fcfg = FCFG.from_text("S -> Gamma b | a")
+        assert fcfg.contains(["a"])
+        assert not fcfg.contains(["a", "b"])
+
+    def test_from_text_conditions_with_spaces(self):
+        """ Body conditions containing spaces """
+        fcfg = FCFG.from_text("S -> A[x=1, y=2]\nA[x=1, y=2] -> a")
+        assert fcfg.variables == {Variable("S"), Variable("A")}
+        assert fcfg.terminals == {Terminal("a")}
+        assert fcfg.contains(["a"])
+        fcfg = FCFG.from_text("S -> A[x=1, y=2]\nA[x=1, y=3] -> a")
+        assert not fcfg.contains(["a"])
+
+    def test_from_text_reference(self):
+        """ The reference syntax with -> in the conditions """
+        text = "S -> X[AGR=(1)[NUM=sg], SUBJ=[AGR->(1)]]\n" \
+               "X[SUBJ=[AGR=[NUM=%s]]] -> t"
+        assert FCFG.from_text(text % "sg").contains(["t"])
+        assert not FCFG.from_text(text % "pl").contains(["t"])
+
+
+def _get_leaves(parse_tree):
+    if not parse_tree.sons:
+        if isinstance(parse_tree.value, Terminal):
+            return [parse_tree.value.value]
+        return []
+    leaves = []
+    for son in parse_tree.sons:
+        leaves += _get_leaves(son)
+    return leaves

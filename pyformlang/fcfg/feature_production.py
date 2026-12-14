@@ -33,6 +33,16 @@ class FeatureProduction(Production):
         """The merged features of the production rules"""
         return self._features
 
+    def __eq__(self, other):
+        # Productions which differ only by their features are different
+        return isinstance(other, FeatureProduction) and \
+            super().__eq__(other) and \
+            _canonical_form(self._features) == \
+            _canonical_form(other.features)
+
+    def __hash__(self):
+        return super().__hash__()
+
     def __repr__(self):
         res = [self.head.to_text()]
         cond_head = str(self._features.get_feature_by_path(["head"]))
@@ -45,3 +55,22 @@ class FeatureProduction(Production):
             if body_part_cond:
                 res.append("[" + body_part_cond + "]")
         return " ".join(res)
+
+
+def _canonical_form(feature_structure):
+    """ Gives a representation of a feature structure such that two \
+    structures are equal (same features, values and sharing) if and only \
+    if their representations are equal """
+    to_process = [feature_structure.get_dereferenced()]
+    ids = {id(to_process[0]): 0}
+    canonical_form = []
+    for current in to_process:
+        features = []
+        for feature in sorted(current.content, key=str):
+            content = current.content[feature].get_dereferenced()
+            if id(content) not in ids:
+                ids[id(content)] = len(to_process)
+                to_process.append(content)
+            features.append((feature, ids[id(content)]))
+        canonical_form.append((current.value, tuple(features)))
+    return tuple(canonical_form)

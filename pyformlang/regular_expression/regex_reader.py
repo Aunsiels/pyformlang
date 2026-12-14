@@ -6,7 +6,8 @@ import re
 
 from pyformlang.regular_expression.regex_objects import to_node, Operator, \
     Symbol, Concatenation, Union, \
-    KleeneStar, MisformedRegexError, SPECIAL_SYMBOLS
+    KleeneStar, MisformedRegexError, SPECIAL_SYMBOLS, UNION_SYMBOLS, \
+    KLEENE_STAR_SYMBOLS, CONCATENATION_SYMBOLS, EPSILON_SYMBOLS
 
 MISFORMED_MESSAGE = "The regex is misformed here."
 
@@ -59,7 +60,8 @@ class RegexReader:
         return depths[1:]
 
     def _begins_with_parenthesis_components(self):
-        return self._components[0] == "("
+        # The components are empty after removing the parentheses of "()"
+        return bool(self._components) and self._components[0] == "("
 
     def _setup_precedence_when_not_trivial(self):
         self._set_end_first_group_in_components()
@@ -162,8 +164,43 @@ class RegexReader:
             self._setup_empty_regex()
         elif len(self._components) == 1:
             self._setup_one_symbol_regex()
-        else:
+        elif not self._setup_balanced_regex():
             self._setup_non_trivial_regex()
+
+    def _setup_balanced_regex(self):
+        """ Splits a chain of unions or of concatenations in its middle
+
+        This way, the depth of the tree grows logarithmically with the
+        length of the chain. Returns False, without changing anything, when
+        the components are not such a chain of at least three elements.
+        """
+        operands = _split_top_level_unions(self._components)
+        if operands is None:
+            return False
+        if len(operands) > 2:
+            # Only the last operand of a union can be empty or end with a
+            # concatenation symbol
+            if any(not operand or _split_concatenated_items(operand) is None
+                   for operand in operands[:-1]):
+                return False
+            self.head = Union()
+            middle = len(operands) // 2
+            parts = [operands[:middle], operands[middle:]]
+            for part in parts:
+                self.sons.append(self.from_string(
+                    " | ".join(" ".join(operand) for operand in part)))
+            return True
+        if len(operands) == 2:
+            return False
+        items = _split_concatenated_items(self._components)
+        if items is None or len(items) <= 2:
+            return False
+        self.head = Concatenation()
+        middle = len(items) // 2
+        for part in [items[:middle], items[middle:]]:
+            self.sons.append(self.from_string(
+                " ".join(" ".join(item) for item in part)))
+        return True
 
     def _process_sub_regex(self, idx_from, idx_to):
         sub_regex = " ".join(self._components[idx_from:idx_to])
@@ -190,6 +227,64 @@ class RegexReader:
             The parsed regex
         """
         return RegexReader(regex_str)
+
+
+def _split_top_level_unions(components):
+    """ Splits the components around the unions outside parentheses
+
+    Returns None when the parentheses are not balanced.
+    """
+    operands = [[]]
+    depth = 0
+    for component in components:
+        depth += _get_parenthesis_value(component)
+        if depth < 0:
+            return None
+        if depth == 0 and component in UNION_SYMBOLS:
+            operands.append([])
+        else:
+            operands[-1].append(component)
+    if depth != 0:
+        return None
+    return operands
+
+
+def _split_concatenated_items(components):
+    """ Splits the components into the concatenated items, each one being a
+    symbol or a parenthesized group, followed by Kleene stars
+
+    Returns None when the components are not such a concatenation.
+    """
+    items = []
+    position = 0
+    while position < len(components):
+        component = components[position]
+        if component == "(":
+            depth = 0
+            end = position
+            while True:
+                depth += _get_parenthesis_value(components[end])
+                if depth == 0:
+                    break
+                end += 1
+            item = components[position:end + 1]
+        elif component in SPECIAL_SYMBOLS and component not in EPSILON_SYMBOLS:
+            return None
+        else:
+            item = [component]
+        position += len(item)
+        while position < len(components) and \
+                components[position] in KLEENE_STAR_SYMBOLS:
+            item.append(components[position])
+            position += 1
+        items.append(item)
+        if position < len(components) and \
+                components[position] in CONCATENATION_SYMBOLS:
+            position += 1
+            # A concatenation must be followed by an item
+            if position == len(components):
+                return None
+    return items
 
 
 def _find_first_complete_closing_if_possible(parenthesis_depths, index_from=0):

@@ -158,6 +158,39 @@ class TestNondeterministicFiniteAutomaton:
         assert ["d", "b", "e", "b", "c"] in accepted_words
         assert len(accepted_words) == 5
 
+    def test_epsilon_transition_given_as_string(self):
+        nfa = NondeterministicFiniteAutomaton()
+        with pytest.raises(InvalidEpsilonTransition):
+            nfa.add_transition(0, "epsilon", 1)
+        with pytest.raises(InvalidEpsilonTransition):
+            nfa.add_transition(0, "ɛ", 1)
+
+    def test_accepts_ignores_epsilon(self):
+        nfa = NondeterministicFiniteAutomaton()
+        nfa.add_transition(0, "a", 1)
+        nfa.add_start_state(0)
+        nfa.add_final_state(1)
+        assert nfa.accepts(["epsilon", "a", Epsilon()])
+
+    def test_to_deterministic_state_names(self):
+        """ The set of states {0, 1} differs from the state "0;1" """
+        nfa = NondeterministicFiniteAutomaton()
+        nfa.add_transitions([(0, "a", 0), (0, "a", 1), (0, "b", "0;1")])
+        nfa.add_start_state(0)
+        nfa.add_final_state("0;1")
+        dfa = nfa.to_deterministic()
+        assert dfa.accepts(["b"])
+        assert not dfa.accepts(["a"])
+        assert len(dfa.states) == 3
+        # The states 1 and "1" are different too
+        nfa = NondeterministicFiniteAutomaton()
+        nfa.add_transitions([(0, "a", 1), (0, "b", "1"), ("1", "c", 2)])
+        nfa.add_start_state(0)
+        nfa.add_final_state(2)
+        dfa = nfa.to_deterministic()
+        assert dfa.accepts(["b", "c"])
+        assert not dfa.accepts(["a", "c"])
+
 
 def get_nfa_example_for_word_generation():
     """

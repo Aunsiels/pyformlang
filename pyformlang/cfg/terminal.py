@@ -2,6 +2,9 @@
 
 from .cfg_object import CFGObject
 
+# Texts read as epsilon by CFG.from_text
+EPSILON_SYMBOLS = ["epsilon", "$", "ε", "ϵ", "Є"]
+
 
 class Terminal(CFGObject):  # pylint: disable=too-few-public-methods
     """ A terminal in a CFG """
@@ -19,6 +22,6 @@ class Terminal(CFGObject):  # pylint: disable=too-few-public-methods
 
     def to_text(self) -> str:
         text = str(self._value)
-        if text and text[0].isupper():
+        if text and (text[0].isupper() or text in EPSILON_SYMBOLS):
             return '"TER:' + text + '"'
         return text

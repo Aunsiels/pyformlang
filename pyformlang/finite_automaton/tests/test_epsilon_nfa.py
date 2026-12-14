@@ -736,6 +736,122 @@ class TestEpsilonNFA:
         assert enfa_suffix.accepts([])
         assert not enfa_suffix.accepts(["e"])
 
+    def test_to_regex_several_start_states(self):
+        enfa = EpsilonNFA()
+        enfa.add_transitions([(0, "a", 1), (2, "b", 1)])
+        enfa.add_start_state(0)
+        enfa.add_start_state(2)
+        enfa.add_final_state(1)
+        regex = enfa.to_regex()
+        assert regex.accepts(["a"])
+        assert regex.accepts(["b"])
+        assert not regex.accepts(["a", "b"])
+
+    def test_to_regex_special_symbols(self):
+        """ Symbols which are regex operators """
+        for symbol in ["+", "*", "$", "(", ")", ".", "|", " ", "\\",
+                       "a.b", "x(y", "1+2", "$a", "epsilon2"]:
+            enfa = EpsilonNFA()
+            enfa.add_transitions([(0, symbol, 1), (1, symbol, 1),
+                                  (1, "a", 2)])
+            enfa.add_start_state(0)
+            enfa.add_final_state(1)
+            enfa.add_final_state(2)
+            regex = enfa.to_regex()
+            assert regex.accepts([symbol])
+            assert regex.accepts([symbol, symbol, "a"])
+            assert not regex.accepts([])
+            assert not regex.accepts(["a"])
+
+    def test_union_concatenate_star_several_start_states(self):
+        enfa0 = EpsilonNFA()
+        enfa0.add_transitions([(0, "a", 1), (2, "b", 1)])
+        enfa0.add_start_state(0)
+        enfa0.add_start_state(2)
+        enfa0.add_final_state(1)
+        enfa1 = EpsilonNFA()
+        enfa1.add_transition(0, "c", 1)
+        enfa1.add_start_state(0)
+        enfa1.add_final_state(1)
+        union = enfa0.union(enfa1)
+        assert union.accepts(["a"])
+        assert union.accepts(["b"])
+        assert union.accepts(["c"])
+        assert not union.accepts([])
+        concatenation = enfa0.concatenate(enfa1)
+        assert concatenation.accepts(["b", "c"])
+        assert not concatenation.accepts(["c"])
+        star = enfa0.kleene_star()
+        assert star.accepts([])
+        assert star.accepts(["a", "b", "a"])
+        assert not star.accepts(["c"])
+
+    def test_union_concatenate_star_keep_symbols(self):
+        """ Symbols which are regex operators or which are not strings """
+        enfa0 = EpsilonNFA()
+        enfa0.add_transitions([(0, "+", 1), (1, "*", 2)])
+        enfa0.add_start_state(0)
+        enfa0.add_final_state(2)
+        enfa1 = EpsilonNFA()
+        enfa1.add_transition(0, 1, 1)
+        enfa1.add_start_state(0)
+        enfa1.add_final_state(1)
+        union = enfa0.union(enfa1)
+        assert union.accepts(["+", "*"])
+        assert union.accepts([1])
+        assert not union.accepts(["1"])
+        assert not union.accepts(["+"])
+        concatenation = enfa0.concatenate(enfa1)
+        assert concatenation.accepts(["+", "*", 1])
+        assert not concatenation.accepts(["+", "*"])
+        star = enfa1.kleene_star()
+        assert star.accepts([])
+        assert star.accepts([1, 1])
+        assert not star.accepts(["1"])
+
+    def test_copy_keeps_symbols(self):
+        enfa = EpsilonNFA()
+        enfa.add_transition(0, "a", 0)
+        enfa.add_start_state(0)
+        enfa.add_final_state(0)
+        enfa.add_symbol("b")
+        enfa_copy = enfa.copy()
+        assert enfa_copy.symbols == {Symbol("a"), Symbol("b")}
+        assert enfa_copy.get_complement().accepts(["b"])
+        assert enfa.to_deterministic().symbols == enfa.symbols
+
+    def test_intersection_state_names(self):
+        """ The pairs ("x; y", "z") and ("x", "y; z") are different """
+        enfa0 = EpsilonNFA()
+        enfa0.add_transitions([("p", "a", "x; y"), ("p", "b", "x")])
+        enfa0.add_start_state("p")
+        enfa0.add_final_state("x; y")
+        enfa1 = EpsilonNFA()
+        enfa1.add_transitions([("q", "a", "z"), ("q", "b", "y; z")])
+        enfa1.add_start_state("q")
+        enfa1.add_final_state("z")
+        intersection = enfa0.get_intersection(enfa1)
+        assert intersection.accepts(["a"])
+        assert not intersection.accepts(["b"])
+
+    def test_is_acyclic_long_chain(self):
+        """ Each state is explored only once """
+        enfa = EpsilonNFA()
+        enfa.add_start_state(0)
+        for i in range(40):
+            enfa.add_transitions([(i, "a", i + 1), (i, "b", i + 1)])
+        assert enfa.is_acyclic()
+        enfa.add_transition(40, "epsilon", 20)
+        assert not enfa.is_acyclic()
+
+    def test_to_fst_epsilon_transition(self):
+        enfa = EpsilonNFA()
+        enfa.add_transitions([(0, "epsilon", 1), (1, "a", 2)])
+        enfa.add_start_state(0)
+        enfa.add_final_state(2)
+        fst = enfa.to_fst()
+        assert list(fst.translate(["a"])) == [["a"]]
+
 
 def get_digits_enfa():
     """ An epsilon NFA to recognize digits """

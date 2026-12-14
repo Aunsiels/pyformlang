@@ -87,7 +87,7 @@ class EndRule(ReducedRule):
 
     def __repr__(self):
         """Gets the string representation of the rule"""
-        return self._left_term + " -> " + self._right_term
+        return str(self._left_term) + " -> " + str(self._right_term)
 
     def __eq__(self, other):
         return other.is_end_rule() and other.left_term == self.left_term\
