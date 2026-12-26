@@ -1,6 +1,8 @@
 """ Tests for RSA """
 import re
 
+import pydot
+
 from pyformlang.finite_automaton import EpsilonNFA
 from pyformlang.finite_automaton.symbol import Symbol
 from pyformlang.regular_expression import Regex
@@ -99,13 +101,13 @@ class TestRSA:
         enfa.add_final_state("q'1")
         enfa.add_transition('q"0', "a", "q'1")
         dot = RecursiveAutomaton(Box(enfa, "S"), set()).to_dot()
-        assert '"S_q0" -> "S_q1" [label = "a"]' in dot
+        assert '"S_q\\"0" -> "S_q\'1" [label = "a"]' in dot
 
     def test_to_dot_distinct_nodes(self):
         """ Two boxes do not share their nodes """
         rsa = RecursiveAutomaton.from_ebnf("S -> a V\nV -> b")
         nodes = {}
-        for subgraph in rsa.to_dot().split("subgraph cluster_")[1:]:
+        for subgraph in rsa.to_dot().split('subgraph "cluster_')[1:]:
             name = subgraph[0]
             nodes[name] = set(re.findall(r'^"([^"]*)" \[label', subgraph,
                                          re.MULTILINE))
@@ -116,3 +118,42 @@ class TestRSA:
         assert len(nodes["S"]) == 3
         assert len(nodes["V"]) == 2
         assert not nodes["S"] & nodes["V"]
+
+    def test_to_dot_quote_in_nonterminal(self):
+        """ E and E' are two different boxes """
+        rsa = RecursiveAutomaton.from_ebnf(
+            "E -> T E'\nE' -> p T E' | $\nT -> n", "E")
+        subgraphs = _get_dot_subgraphs(rsa)
+        assert set(subgraphs) == {"cluster_E", "cluster_E'", "cluster_T"}
+        assert not _get_nodes(subgraphs["cluster_E"]) & \
+            _get_nodes(subgraphs["cluster_E'"])
+        labels = {edge.get_label()
+                  for edge in subgraphs["cluster_E"].get_edges()}
+        assert labels == {'"T"', '"E\'"'}
+
+    def test_to_dot_special_characters(self):
+        """ The dot text is valid for all the nonterminals and labels """
+        for name in ["Expr-List", "<S>", "A B", "A.B", 'A"', "A\\"]:
+            enfa = EpsilonNFA()
+            enfa.add_start_state(0)
+            enfa.add_final_state(1)
+            enfa.add_transition(0, name, 1)
+            rsa = RecursiveAutomaton(Box(enfa, name), set())
+            escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+            subgraphs = _get_dot_subgraphs(rsa)
+            assert set(subgraphs) == {"cluster_" + escaped}
+            edges = subgraphs["cluster_" + escaped].get_edges()
+            assert [edge.get_label() for edge in edges] == [f'"{escaped}"']
+
+
+def _get_dot_subgraphs(rsa):
+    """ Parses the dot text of a RSA and gives its subgraphs by name """
+    graph, = pydot.graph_from_dot_data(rsa.to_dot())
+    return {subgraph.get_name()[1:-1]: subgraph
+            for subgraph in graph.get_subgraphs()}
+
+
+def _get_nodes(subgraph):
+    """ Gives the states, without the default attributes (node and edge) """
+    return {node.get_name() for node in subgraph.get_nodes()
+            if node.get_name() not in ("node", "edge")}
