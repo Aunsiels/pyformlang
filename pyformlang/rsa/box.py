@@ -28,38 +28,45 @@ class Box:
         nonterminal = to_symbol(nonterminal)
         self._nonterminal = nonterminal
 
-    def to_subgraph_dot(self):
-        """Creates a named subgraph representing a box"""
+    def to_subgraph_dot(self, box_id=0):
+        """Creates a named subgraph representing a box
+
+        Parameters
+        ----------
+        box_id : int, optional
+            An identifier of the box, distinct for every box of the same \
+graph. The names of the nonterminals and of the states are only used as \
+labels, so that different names never give the same node.
+        """
         graph = self._dfa.to_networkx()
         strange_nodes = []
         nonterminal = _to_dot_text(self.nonterminal.value)
-        dot_string = (f'subgraph "cluster_{nonterminal}"\n'
+        dot_string = (f'subgraph "cluster_{box_id}"\n'
                       f'{{ label="{nonterminal}"\n'
                       f'fontname="Helvetica,Arial,sans-serif"\n'
                       f'node [fontname="Helvetica,Arial,sans-serif"]\n'
                       f'edge [fontname="Helvetica,Arial,sans-serif"]\n'
                       f'rankdir=LR;\n'
                       f'node [shape = circle style=filled fillcolor=white]')
+        # The nodes of all the boxes live in the same graph, so they are
+        # numbered and prefixed by the identifier of their box
+        node_ids = {}
         for node, data in graph.nodes(data=True):
             if 'is_start' not in data.keys() or 'is_final' not in data.keys():
                 strange_nodes.append(node)
                 continue
-            # The nodes of all the boxes live in the same graph, so they are
-            # prefixed by the nonterminal of their box
-            node_id = f'{nonterminal}_{_to_dot_text(node)}'
+            node_ids[node] = f'{box_id}_{len(node_ids)}'
             attributes = f'label = "{_to_dot_text(node)}"'
             if data['is_start']:
                 attributes += ' fillcolor = green'
             if data['is_final']:
                 attributes += ' shape = doublecircle'
-            dot_string += f'\n"{node_id}" [{attributes}];'
+            dot_string += f'\n"{node_ids[node]}" [{attributes}];'
         graph.remove_nodes_from(strange_nodes)
         for node_from, node_to, data in graph.edges(data=True):
-            node_from = f'{nonterminal}_{_to_dot_text(node_from)}'
-            node_to = f'{nonterminal}_{_to_dot_text(node_to)}'
             label = _to_dot_text(data['label'])
-            dot_string += (f'\n"{node_from}" -> "{node_to}" '
-                           f'[label = "{label}"];')
+            dot_string += (f'\n"{node_ids[node_from]}" -> '
+                           f'"{node_ids[node_to]}" [label = "{label}"];')
         dot_string += "\n}"
         return dot_string
 

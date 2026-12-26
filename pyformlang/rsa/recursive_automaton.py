@@ -65,8 +65,8 @@ class RecursiveAutomaton:
     def to_dot(self):
         """ Create dot representation of recursive automaton """
         dot_string = 'digraph "" {'
-        for box in self._nonterminal_to_box.values():
-            dot_string += f'\n{box.to_subgraph_dot()}'
+        for box_id, box in enumerate(self._nonterminal_to_box.values()):
+            dot_string += f'\n{box.to_subgraph_dot(box_id)}'
         dot_string += "\n}"
         return dot_string
 
