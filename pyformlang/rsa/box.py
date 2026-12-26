@@ -32,8 +32,8 @@ class Box:
         """Creates a named subgraph representing a box"""
         graph = self._dfa.to_networkx()
         strange_nodes = []
-        nonterminal = _to_dot_text(self.nonterminal.value).replace(".", "")
-        dot_string = (f'subgraph cluster_{nonterminal}\n'
+        nonterminal = _to_dot_text(self.nonterminal.value)
+        dot_string = (f'subgraph "cluster_{nonterminal}"\n'
                       f'{{ label="{nonterminal}"\n'
                       f'fontname="Helvetica,Arial,sans-serif"\n'
                       f'node [fontname="Helvetica,Arial,sans-serif"]\n'
@@ -111,4 +111,4 @@ class Box:
 
 def _to_dot_text(text):
     """ Turns a node or a label into a text which can be quoted in dot """
-    return str(text).replace('"', '').replace("'", "")
+    return str(text).replace("\\", "\\\\").replace('"', '\\"')
