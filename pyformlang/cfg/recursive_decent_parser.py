@@ -62,25 +62,34 @@ class RecursiveDecentParser:
             return parse_tree
         raise NotParsableException
 
-    def _match(self, word, current_expansion, idx_word=0,
-               idx_current_expansion=0):
-        if idx_word == len(word) and \
-                idx_current_expansion == len(current_expansion):
-            return True
-        if idx_word > len(word):
+    @staticmethod
+    def _match(word, current_expansion):
+        """ Check if the expansion can fit the word when each variable \
+        stands for any number of terminals """
+        # The blocks of terminals before, between and after the variables
+        blocks = [[]]
+        for symbol, _ in current_expansion:
+            if isinstance(symbol, Variable):
+                blocks.append([])
+            else:
+                blocks[-1].append(symbol)
+        first, last = blocks[0], blocks[-1]
+        if len(blocks) == 1:
+            return word == first
+        start = len(first)
+        end = len(word) - len(last)
+        if start > end or word[:start] != first or word[end:] != last:
             return False
-        if idx_current_expansion == len(current_expansion):
-            return False
-        if isinstance(current_expansion[idx_current_expansion][0], Variable):
-            return self._match(word, current_expansion, idx_word + 1,
-                               idx_current_expansion) or \
-                   self._match(word, current_expansion, idx_word,
-                               idx_current_expansion + 1)
-        if idx_word < len(word) and \
-                word[idx_word] == current_expansion[idx_current_expansion][0]:
-            return self._match(word, current_expansion, idx_word + 1,
-                               idx_current_expansion + 1)
-        return False
+        # Taking the leftmost place for each block leaves the most room for
+        # the next ones, so there is no need to backtrack
+        for block in blocks[1:-1]:
+            while start + len(block) <= end and \
+                    word[start:start + len(block)] != block:
+                start += 1
+            start += len(block)
+            if start > end:
+                return False
+        return True
 
     def _get_parse_tree_sub(self, word, current_expansion, left=True):
         if not self._match(word, current_expansion):
